@@ -1,0 +1,12 @@
+model_list:
+  - model_name: nemotron-3.5-lightning
+    litellm_params:
+      model: openai/nemotron-3.5-lightning
+      api_base: http://vllm:8000/v1
+      api_key: local-vllm-placeholder
+litellm_settings:
+  telemetry: false
+  num_retries: 0
+  request_timeout: 120
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
