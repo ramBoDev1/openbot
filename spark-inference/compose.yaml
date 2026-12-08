@@ -1,0 +1,57 @@
+services:
+  vllm:
+    image: ${VLLM_IMAGE:?Set VLLM_IMAGE to a verified GB10-compatible ARM64 image}
+    platform: linux/arm64
+    gpus: all
+    shm_size: 8gb
+    environment:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      VLLM_NO_USAGE_STATS: "1"
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    # Conservative first boot based on the Spark GB10 recipe; DSpark is not enabled.
+    command:
+      - nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4
+      - --host=0.0.0.0
+      - --served-model-name=nemotron-3.5-lightning
+      - --mamba-backend=flashinfer
+      - --enable-prefix-caching
+      - --max-num-batched-tokens=16384
+      - --kv-cache-dtype=fp8
+      - --moe-backend=marlin
+      - --gpu-memory-utilization=0.7
+      - --load-format=fastsafetensors
+      - --tensor-parallel-size=1
+      - --reasoning-parser=nemotron_v3
+      - --enable-auto-tool-choice
+      - --tool-call-parser=qwen3_coder
+      - --mamba-ssm-cache-dtype=float16
+      - --enable-mamba-cache-stochastic-rounding
+      - --mamba-cache-philox-rounds=5
+      - --max-model-len=8192
+      - --max-num-seqs=4
+    healthcheck:
+      test: ["CMD", "python3", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 20s
+      timeout: 5s
+      start_period: 20m
+      retries: 6
+    networks: [inference]
+  litellm:
+    image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm:v1.110.1@sha256:81ce9f779284689bbd209a3b366060d5fc5140bf2d8b9725650f35e2409a2248}
+    platform: linux/arm64
+    command: ["--config", "/app/spark-litellm.yaml", "--host", "0.0.0.0", "--port", "4000"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Set a fresh master key in .env}
+    volumes:
+      - ./litellm.yaml:/app/spark-litellm.yaml:ro
+    depends_on:
+      vllm:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${SPARK_PROXY_PORT:-4000}:4000"
+    networks: [inference]
+networks:
+  inference:
+volumes:
+  hf-cache:
