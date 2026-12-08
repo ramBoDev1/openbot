@@ -1,20 +1,16 @@
 import { WORKSPACES } from './fixtures.js';
 import { createToolRunner } from './tools.js';
 
-export class InputError extends Error {
-  constructor(message, status = 400) {
-    super(message);
-    this.status = status;
-  }
-}
+import { HttpError, readJson } from './http.js';
+export { HttpError as InputError };
 
 export function parseInput(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('ข้อมูลไม่ถูกต้อง');
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError('ข้อมูลไม่ถูกต้อง');
   const workspace = WORKSPACES.find((item) => item.id === input.workspace);
-  if (!workspace) throw new InputError('ไม่พบพื้นที่ตัวอย่าง');
-  if (typeof input.prompt !== 'string') throw new InputError('กรุณาระบุข้อความ');
+  if (!workspace) throw new HttpError('ไม่พบพื้นที่ตัวอย่าง');
+  if (typeof input.prompt !== 'string') throw new HttpError('กรุณาระบุข้อความ');
   const prompt = input.prompt.trim();
-  if (!prompt || prompt.length > 800) throw new InputError('ใส่ข้อความ 1–800 ตัวอักษร');
+  if (!prompt || prompt.length > 800) throw new HttpError('ใส่ข้อความ 1–800 ตัวอักษร');
   return {workspace, prompt};
 }
 
@@ -44,33 +40,7 @@ export function planTurn({workspace, prompt}) {
 }
 
 export async function readInput(request) {
-  const type = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-  if (type !== 'application/json') throw new InputError('ต้องใช้ application/json', 415);
-  if (!request.body) throw new InputError('ไม่พบข้อมูล');
-  const limit = 8192;
-  if (Number(request.headers.get('content-length')) > limit) throw new InputError('ข้อมูลเกินขนาดที่กำหนด', 413);
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder('utf-8', {fatal: true});
-  let size = 0, body = '';
-  try {
-    for (;;) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel().catch(() => {});
-        throw new InputError('ข้อมูลเกินขนาดที่กำหนด', 413);
-      }
-      body += decoder.decode(value, {stream: true});
-    }
-    body += decoder.decode();
-    return parseInput(JSON.parse(body));
-  } catch (error) {
-    if (error instanceof InputError) throw error;
-    throw new InputError('JSON ไม่ถูกต้อง');
-  } finally {
-    reader.releaseLock();
-  }
+  return parseInput(await readJson(request));
 }
 
 export function turnEvents(turn) {

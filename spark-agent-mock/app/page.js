@@ -1,7 +1,7 @@
 'use client';
 
-import { useRef, useState } from 'react';
-import { WORKSPACES, TOOLS, examples } from '../lib/fixtures.js';
+import { useEffect, useRef, useState } from 'react';
+import { TOOLS, examples } from '../lib/ui-data.js';
 import { readEvents } from '../lib/stream.js';
 
 const VIEWS = [['dashboard','ภาพรวม','◫'],['chat','แชต','◌'],['agent','Agent','◇'],['settings','ตั้งค่า','⚙']];
@@ -9,30 +9,97 @@ const TITLES = {dashboard:'ภาพรวม',chat:'แชตกับ Agent',a
 const STATUS = {running:'กำลังทำงาน', done:'เสร็จแล้ว', cancelled:'หยุดแล้ว', error:'ไม่สำเร็จ'};
 
 export default function Home() {
+  const [session, setSession]=useState(undefined);
+  const [error, setError]=useState('');
+  const [pending, setPending]=useState(false);
+
+  useEffect(() => {
+    const controller=new AbortController();
+    fetch('/api/session',{cache:'no-store',signal:controller.signal})
+      .then(async r => {
+        if (r.status===401) return null;
+        if (!r.ok) throw Error('ตรวจสอบการเข้าสู่ระบบไม่สำเร็จ');
+        return r.json();
+      }).then(value=>setSession(value)).catch(e=>{if (!controller.signal.aborted) {setError(e.message);setSession(null);}});
+    return ()=>controller.abort();
+  },[]);
+
+  async function login(event) {
+    event.preventDefault(); setPending(true); setError('');
+    const body=Object.fromEntries(new FormData(event.currentTarget));
+    try {
+      const response=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if (!response.ok) throw Error((await response.json()).error || 'เข้าสู่ระบบไม่สำเร็จ');
+      const profile=await fetch('/api/session',{cache:'no-store'});
+      if (!profile.ok) throw Error('เปิดเซสชันไม่สำเร็จ');
+      setSession(await profile.json());
+    } catch(e) {setError(e.message);} finally {setPending(false);}
+  }
+
+  async function logout() {
+    try {
+      const r=await fetch('/api/session',{method:'DELETE'});
+      if (!r.ok) throw Error('ออกจากระบบไม่สำเร็จ');
+      setError('');setSession(null);
+    } catch(e) {setError(e.message);}
+  }
+
+  if (session===undefined) return <main className="login"><p role="status">กำลังตรวจสอบการเข้าสู่ระบบ…</p></main>;
+  if (!session) return <main className="login">
+    <form className="panel login-card" onSubmit={login}>
+      <p className="kicker">AGENT LAB / PRIVATE PILOT</p><h1>เข้าสู่ระบบ</h1>
+      <p>ใช้บัญชีทดสอบที่ผู้ดูแลสร้างให้ ข้อมูลในเดโมเป็นข้อมูลสมมติเท่านั้น</p>
+      <label>ชื่อผู้ใช้<input name="username" autoComplete="username" required maxLength={40} /></label>
+      <label>รหัสผ่าน<input name="password" autoComplete="current-password" required type="password" maxLength={128} /></label>
+      {error && <p className="error" role="alert">{error}</p>}
+      <button className="primary" disabled={pending}>{pending?'กำลังเข้าสู่ระบบ…':'เข้าสู่ระบบ'}</button>
+    </form></main>;
+  if (!session.workspaces.length) return <main className="login"><p>บัญชีนี้ยังไม่มีสิทธิ์เข้า workspace</p><button className="secondary" onClick={logout}>ออกจากระบบ</button>{error&&<p role="alert">{error}</p>}</main>;
+  return <Portal key={session.username} session={session} logout={logout} logoutError={error} expired={()=>{setError('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');setSession(null);}} />;
+}
+
+function Portal({session,logout,logoutError,expired}) {
   const [view, setView] = useState('dashboard');
-  const [workspace, setWorkspace] = useState('ops');
+  const [workspace, setWorkspace] = useState(session.workspaces[0].id);
   const [logs, setLogs] = useState({});
   const [prompt, setPrompt] = useState('');
   const [showTrace, setShowTrace] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading]=useState(true);
+  const [historyError, setHistoryError]=useState('');
   const current = useRef(null);
   const nextId = useRef(0);
-  const record = WORKSPACES.find(x => x.id === workspace);
+  const record = session.workspaces.find(x => x.id === workspace);
   const items = logs[workspace] || [];
   const example = examples(record.asset);
   const toolName = (id) => TOOLS.find(t => t.id === id)?.title || id;
 
+  useEffect(() => {
+    const controller=new AbortController();
+    fetch('/api/runs?workspace='+encodeURIComponent(workspace),{cache:'no-store',signal:controller.signal})
+      .then(async r => {
+        if (r.status===401) {expired();return;}
+        if (!r.ok) throw Error('โหลดประวัติไม่สำเร็จ');
+        const {runs}=await r.json();
+        if (!controller.signal.aborted) setLogs(old=>({...old,[workspace]:runs}));
+      }).catch(e=>{if (!controller.signal.aborted) setHistoryError(e.message);})
+      .finally(()=>{if (!controller.signal.aborted) setLoading(false);});
+    return ()=>controller.abort();
+    // Workspace navigation owns this read. Auth failures unmount this portal.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[workspace]);
+  useEffect(()=>()=>current.current?.abort(),[]);
   function stop() { current.current?.abort(); }
 
   function selectWorkspace(value) {
     stop();
-    setPrompt('');
+    setLoading(true);setHistoryError('');setPrompt('');
     setWorkspace(value);
   }
 
   async function send(value) {
     const input = value.trim();
-    if (current.current || !input || input.length > 800) return;
+    if (current.current || loading || !input || input.length > 800) return;
     const scope = workspace, id = ++nextId.current, controller = new AbortController();
     current.current = controller;
     setBusy(true); setPrompt(''); setView('chat');
@@ -45,11 +112,12 @@ export default function Home() {
         method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({workspace: scope, prompt:input}), signal:controller.signal,
       });
+      if (response.status===401) {expired();return;}
       await readEvents(response, event => {
         if (event.type === 'start' && event.workspace !== scope) throw new Error('พื้นที่ของคำตอบไม่ตรงกัน');
         if (event.type === 'delta') patch(x => ({...x,text:x.text + event.text}));
         if (event.type === 'tool') patch(x => ({...x,tools:[...x.tools,event]}));
-        if (event.type === 'done') patch(x => ({...x,sources:event.sources || []}));
+        if (event.type === 'done') patch(x => ({...x,sources:event.sources || [],runId:event.id}));
       });
       patch(x => ({...x,status:'done'}));
     } catch (error) {
@@ -63,9 +131,19 @@ export default function Home() {
     }
   }
 
-  function reset() {
-    stop(); setPrompt('');
-    setLogs(old => ({...old,[workspace]:[]}));
+  async function reset() {
+    const scope=workspace;
+    await guard(async () => {
+      const r=await fetch('/api/runs?workspace='+encodeURIComponent(scope),{method:'DELETE'});
+      if (r.status===401) {expired();return;}
+      if (!r.ok) throw Error('ล้างประวัติไม่สำเร็จ');
+      setLogs(old=>({...old,[scope]:[]}));
+      setPrompt('');
+    });
+  }
+  async function guard(action) {
+    setHistoryError('');
+    try {await action();} catch (error) {setHistoryError(error.message);}
   }
 
   return <div className="shell">
@@ -74,14 +152,15 @@ export default function Home() {
       <nav>{VIEWS.map(([id, name, icon]) =>
         <button key={id} type="button" className={view === id ? 'nav selected' : 'nav'}
           aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)}><span aria-hidden="true">{icon}</span>{name}</button>)}</nav>
-      <div className="aside-note"><i /> โหมดจำลองเท่านั้น<small>ไม่เชื่อมต่อบริการภายนอก</small></div>
+      <div className="aside-note"><i /> โหมดจำลองเท่านั้น<small>บัญชี {session.username}</small></div>
     </aside>
     <main className="main" id="main">
       <header className="top"><div><div className="kicker">WORKSPACE / {record.badge}</div><h1>{TITLES[view]}</h1></div>
         <label className="workspace">พื้นที่ตัวอย่าง <select value={workspace} onChange={e => selectWorkspace(e.target.value)}>
-          {WORKSPACES.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+          {session.workspaces.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
       </header>
 
+      {(historyError || logoutError) && <p className="error" role="alert">{historyError || logoutError}</p>}
       {view === 'dashboard' && <>
         <section className="hero"><p className="kicker">DEMO ENVIRONMENT / 01</p><h2>ลองรัน Agent<br />ตั้งแต่ต้นจนจบ</h2>
           <p>ถามนโยบาย เช็กอุปกรณ์ หรือร่างใบคำขอ แล้วดูว่า Agent เรียกเครื่องมืออะไรทีละขั้น</p>
@@ -93,14 +172,14 @@ export default function Home() {
           <div className="panel"><small>ปลายทางภายนอก</small><strong>0</strong></div>
         </div>
         <section className="panel examples"><h2>ลองคำสั่งตัวอย่าง</h2>
-          <div className="chips">{example.map(value => <button key={value} disabled={busy} onClick={() => send(value)}>{value}</button>)}</div>
+          <div className="chips">{example.map(value => <button key={value} disabled={busy || loading} onClick={() => send(value)}>{value}</button>)}</div>
         </section>
       </>}
 
       {view === 'chat' && <section className="chat-layout" aria-label="พื้นที่แชต">
         <div className="messages" aria-label="บทสนทนา">
           {items.length === 0 && <div className="panel empty"><p className="kicker">MOCK AGENT</p><h2>วันนี้อยากลองอะไร?</h2><p>ทุกคำตอบมาจากชุดข้อมูลสมมติของพื้นที่ {record.name}</p>
-            <div className="chips">{example.map(value => <button key={value} disabled={busy} onClick={() => send(value)}>{value}</button>)}</div></div>}
+            <div className="chips">{example.map(value => <button key={value} disabled={busy || loading} onClick={() => send(value)}>{value}</button>)}</div></div>}
           {items.map(item => <article key={item.id} className="turn">
             <p className="user-message">{item.input}</p>
             <div className="panel answer" aria-busy={item.status === 'running'}><div className="answer-head"><b>Agent</b><span role="status">{STATUS[item.status]}</span></div>
@@ -109,7 +188,7 @@ export default function Home() {
               {showTrace && item.tools.length > 0 && <details open><summary>เครื่องมือที่เรียก ({item.tools.length})</summary>
                 <ol className="trace">{item.tools.map((t, index) => <li key={index}><b>{toolName(t.id)}</b> · {t.detail}</li>)}</ol></details>}
               {item.sources.length > 0 && <ul className="sources" aria-label="แหล่งข้อมูลตัวอย่าง">{item.sources.map(s =>
-                <li key={s.reference}>{s.label} <code>{s.reference}</code></li>)}</ul>}
+                <li key={s.reference}>{s.label} <a target="_blank" rel="noopener noreferrer" href={'/api/documents?'+new URLSearchParams({workspace,ref:s.reference})}><code>{s.reference}</code></a></li>)}</ul>}
             </div>
           </article>)}
         </div>
@@ -118,7 +197,7 @@ export default function Home() {
           <textarea id="prompt" rows="2" value={prompt} maxLength={800} onChange={e => setPrompt(e.target.value)} placeholder="เช่น ยืมอุปกรณ์ต้องทำอย่างไร" />
           <div className="compose-footer"><small>{prompt.length}/800 · ใช้ข้อมูลสมมติเท่านั้น</small>
             {busy ? <button className="secondary" type="button" onClick={stop}>หยุด</button> :
-              <button className="primary" type="submit" disabled={!prompt.trim()}>ส่งข้อความ</button>}</div>
+              <button className="primary" type="submit" disabled={loading || !prompt.trim()}>ส่งข้อความ</button>}</div>
         </form>
       </section>}
 
@@ -129,9 +208,10 @@ export default function Home() {
 
       {view === 'settings' && <section className="panel settings"><h2>การแสดงผล</h2>
         <label className="setting"><span>แสดงขั้นตอนที่ Agent เรียกเครื่องมือ</span><input type="checkbox" checked={showTrace} onChange={e => setShowTrace(e.target.checked)} /></label>
-        <div className="setting"><span>ล้างแชตของพื้นที่นี้<br /><small>ข้อมูลอยู่ในแท็บนี้เท่านั้น รีเฟรชแล้วจะหาย</small></span>
-          <button type="button" className="secondary" disabled={!items.length} onClick={reset}>ล้างแชต</button></div>
-        <p className="fineprint">พื้นที่ตัวอย่างช่วยแยกชุดข้อมูล แต่ไม่ได้แทนระบบบัญชีผู้ใช้หรือการแยกผู้เช่าจริง</p>
+        <div className="setting"><span>ล้างแชตของพื้นที่นี้<br /><small>ประวัติบันทึกสำหรับบัญชีนี้เท่านั้น</small></span>
+          <button type="button" className="secondary" disabled={busy || loading || !items.length} onClick={reset}>ล้างแชต</button></div>
+        <div className="setting"><span>{session.username}</span><button type="button" className="secondary" onClick={()=>{stop();logout();}}>ออกจากระบบ</button></div>
+        <p className="fineprint">นี่เป็น pilot ภายใน ข้อมูลและเครื่องมือยังเป็น mock ทั้งหมด</p>
       </section>}
     </main>
   </div>;

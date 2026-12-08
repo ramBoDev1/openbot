@@ -1,0 +1,7 @@
+import { provision } from '../lib/access-store.js';
+const {AGENT_LAB_E2E_PASSWORD,AGENT_LAB_DB_PATH,AGENT_LAB_E2E_DIR}=process.env;
+import {join} from 'node:path';
+if (!AGENT_LAB_E2E_PASSWORD || !AGENT_LAB_E2E_DIR ||
+    AGENT_LAB_DB_PATH !== join(AGENT_LAB_E2E_DIR,'state.sqlite')) throw Error('Temporary E2E database required');
+await provision('demo-ops','ops',AGENT_LAB_E2E_PASSWORD);
+await provision('demo-field','field',AGENT_LAB_E2E_PASSWORD);
