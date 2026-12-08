@@ -17,8 +17,9 @@ test('login → draft → mock tools and doc → reload → clear history → lo
   await expect(page.getByRole('status').last()).toHaveText('เสร็จแล้ว');
   await expect(page.locator('.response')).toContainText('ยังไม่ได้ส่งหรือจองอุปกรณ์');
   await expect(page.locator('.trace li')).toHaveCount(3);
-  const doc=await page.getByRole('link',{name:'OPS-DOC-01'}).getAttribute('href');
-  expect((await page.request.get(doc)).status()).toBe(200);
+  await page.getByRole('button',{name:'OPS-DOC-01'}).click();
+  await expect(page.getByRole('dialog')).toContainText('คืนอุปกรณ์ภายใน 5 วันทำการ');
+  await page.getByRole('button',{name:'ปิดแหล่งข้อมูล'}).click();
   await page.reload();
   await page.getByRole('button',{name:'แชต',exact:true}).click();
   await expect(page.locator('.response')).toContainText('ยังไม่ได้ส่งหรือจองอุปกรณ์');
@@ -28,6 +29,8 @@ test('login → draft → mock tools and doc → reload → clear history → lo
   await expect(page.locator('.trace')).toHaveCount(0);
   await page.getByRole('button',{name:'ตั้งค่า',exact:true}).click();
   await page.getByRole('button',{name:'ล้างแชต'}).click();
+  await page.getByRole('button',{name:'ยืนยันล้างประวัติ'}).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('button',{name:'แชต',exact:true}).click();
   await expect(page.getByRole('heading',{name:'วันนี้อยากลองอะไร?'})).toBeVisible();
   await page.getByRole('button',{name:'ตั้งค่า',exact:true}).click();
@@ -37,7 +40,7 @@ test('login → draft → mock tools and doc → reload → clear history → lo
   expect(outbound).toEqual([]);
 });
 
-test('second account on mobile cannot open first workspace data or send a real request', async ({page}) => {
+test('second account on mobile cannot open first workspace data or send a real request', async ({page}, info) => {
   await page.setViewportSize({width:390,height:844});
   await login(page,'demo-field');
   await expect(page.getByLabel('พื้นที่ตัวอย่าง')).toHaveValue('field');
@@ -50,4 +53,7 @@ test('second account on mobile cannot open first workspace data or send a real r
   await page.getByRole('button',{name:'ส่งข้อความ'}).click();
   await expect(page.locator('.response').last()).toContainText('ไม่ส่งหรือเปลี่ยนแปลงข้อมูลจริง');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  const path=info.outputPath('22-second-account-mobile.png');
+  await page.screenshot({path,fullPage:true,animations:'disabled'});
+  await info.attach('22-second-account-mobile',{path,contentType:'image/png'});
 });
