@@ -66,6 +66,12 @@ function Portal({session,logout,logoutError,expired}) {
   const [showTrace, setShowTrace] = useState(true);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading]=useState(true);
+  const [clearing, setClearing]=useState(false);
+  const [source, setSource]=useState(null);
+  const [notice, setNotice]=useState('');
+  const clearDialog=useRef(null);
+  const sourceDialog=useRef(null);
+  const sourceRequest=useRef(null);
   const [historyError, setHistoryError]=useState('');
   const current = useRef(null);
   const nextId = useRef(0);
@@ -88,18 +94,47 @@ function Portal({session,logout,logoutError,expired}) {
     // Workspace navigation owns this read. Auth failures unmount this portal.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[workspace]);
-  useEffect(()=>()=>current.current?.abort(),[]);
+  useEffect(()=>()=>{current.current?.abort();sourceRequest.current?.abort();},[]);
+  useEffect(()=>{
+    try {setShowTrace(localStorage.getItem('agent-lab:trace:'+session.username)!=='hidden');}
+    catch { /* An unavailable browser store does not prevent using the demo. */ }
+  },[session.username]);
+
+  function toggleTrace(visible) {
+    setShowTrace(visible);
+    try {localStorage.setItem('agent-lab:trace:'+session.username,visible?'shown':'hidden');}
+    catch { /* The toggle still works for the current page. */ }
+  }
+
+  async function openSource(reference) {
+    sourceRequest.current?.abort();
+    const controller=new AbortController();
+    sourceRequest.current=controller;
+    setSource({reference});
+    sourceDialog.current.showModal();
+    try {
+      const response=await fetch('/api/documents?'+new URLSearchParams({workspace,ref:reference}),
+        {signal:controller.signal,cache:'no-store'});
+      if (controller.signal.aborted) return;
+      if (response.status===401) {expired();return;}
+      if (!response.ok) throw Error('โหลดแหล่งข้อมูลไม่สำเร็จ');
+      const document=await response.json();
+      if (!controller.signal.aborted) setSource(document);
+    } catch {
+      if (!controller.signal.aborted) setSource({reference,error:'โหลดแหล่งข้อมูลไม่สำเร็จ ลองเปิดใหม่อีกครั้ง'});
+    }
+  }
   function stop() { current.current?.abort(); }
 
   function selectWorkspace(value) {
     stop();
-    setLoading(true);setHistoryError('');setPrompt('');
+    setLoading(true);setHistoryError('');setPrompt('');setNotice('');
     setWorkspace(value);
   }
 
   async function send(value) {
     const input = value.trim();
-    if (current.current || loading || !input || input.length > 800) return;
+    if (current.current || loading || clearing || !input || input.length > 800) return;
     const scope = workspace, id = ++nextId.current, controller = new AbortController();
     current.current = controller;
     setBusy(true); setPrompt(''); setView('chat');
@@ -132,18 +167,22 @@ function Portal({session,logout,logoutError,expired}) {
   }
 
   async function reset() {
+    if (clearing) return;
     const scope=workspace;
-    await guard(async () => {
+    setClearing(true);setHistoryError('');setNotice('');
+    try {
       const r=await fetch('/api/runs?workspace='+encodeURIComponent(scope),{method:'DELETE'});
       if (r.status===401) {expired();return;}
       if (!r.ok) throw Error('ล้างประวัติไม่สำเร็จ');
       setLogs(old=>({...old,[scope]:[]}));
       setPrompt('');
-    });
-  }
-  async function guard(action) {
-    setHistoryError('');
-    try {await action();} catch (error) {setHistoryError(error.message);}
+      setNotice('ล้างประวัติของพื้นที่นี้แล้ว');
+      clearDialog.current?.close();
+    } catch {
+      setHistoryError('ล้างประวัติไม่สำเร็จ กรุณาลองอีกครั้ง');
+    } finally {
+      setClearing(false);
+    }
   }
 
   return <div className="shell">
@@ -156,11 +195,12 @@ function Portal({session,logout,logoutError,expired}) {
     </aside>
     <main className="main" id="main">
       <header className="top"><div><div className="kicker">WORKSPACE / {record.badge}</div><h1>{TITLES[view]}</h1></div>
-        <label className="workspace">พื้นที่ตัวอย่าง <select value={workspace} onChange={e => selectWorkspace(e.target.value)}>
+        <label className="workspace">พื้นที่ตัวอย่าง <select disabled={clearing} value={workspace} onChange={e => selectWorkspace(e.target.value)}>
           {session.workspaces.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
       </header>
 
       {(historyError || logoutError) && <p className="error" role="alert">{historyError || logoutError}</p>}
+      {notice && <p className="notice" role="status">{notice}</p>}
       {view === 'dashboard' && <>
         <section className="hero"><p className="kicker">DEMO ENVIRONMENT / 01</p><h2>ลองรัน Agent<br />ตั้งแต่ต้นจนจบ</h2>
           <p>ถามนโยบาย เช็กอุปกรณ์ หรือร่างใบคำขอ แล้วดูว่า Agent เรียกเครื่องมืออะไรทีละขั้น</p>
@@ -178,7 +218,8 @@ function Portal({session,logout,logoutError,expired}) {
 
       {view === 'chat' && <section className="chat-layout" aria-label="พื้นที่แชต">
         <div className="messages" aria-label="บทสนทนา">
-          {items.length === 0 && <div className="panel empty"><p className="kicker">MOCK AGENT</p><h2>วันนี้อยากลองอะไร?</h2><p>ทุกคำตอบมาจากชุดข้อมูลสมมติของพื้นที่ {record.name}</p>
+          {loading && <p className="fineprint" role="status">กำลังโหลดประวัติ…</p>}
+          {!loading && items.length === 0 && <div className="panel empty"><p className="kicker">MOCK AGENT</p><h2>วันนี้อยากลองอะไร?</h2><p>ทุกคำตอบมาจากชุดข้อมูลสมมติของพื้นที่ {record.name}</p>
             <div className="chips">{example.map(value => <button key={value} disabled={busy || loading} onClick={() => send(value)}>{value}</button>)}</div></div>}
           {items.map(item => <article key={item.id} className="turn">
             <p className="user-message">{item.input}</p>
@@ -188,7 +229,7 @@ function Portal({session,logout,logoutError,expired}) {
               {showTrace && item.tools.length > 0 && <details open><summary>เครื่องมือที่เรียก ({item.tools.length})</summary>
                 <ol className="trace">{item.tools.map((t, index) => <li key={index}><b>{toolName(t.id)}</b> · {t.detail}</li>)}</ol></details>}
               {item.sources.length > 0 && <ul className="sources" aria-label="แหล่งข้อมูลตัวอย่าง">{item.sources.map(s =>
-                <li key={s.reference}>{s.label} <a target="_blank" rel="noopener noreferrer" href={'/api/documents?'+new URLSearchParams({workspace,ref:s.reference})}><code>{s.reference}</code></a></li>)}</ul>}
+                <li key={s.reference}>{s.label} <button className="source-link" type="button" onClick={()=>openSource(s.reference)}><code>{s.reference}</code></button></li>)}</ul>}
             </div>
           </article>)}
         </div>
@@ -207,12 +248,32 @@ function Portal({session,logout,logoutError,expired}) {
       </section>}
 
       {view === 'settings' && <section className="panel settings"><h2>การแสดงผล</h2>
-        <label className="setting"><span>แสดงขั้นตอนที่ Agent เรียกเครื่องมือ</span><input type="checkbox" checked={showTrace} onChange={e => setShowTrace(e.target.checked)} /></label>
+        <label className="setting"><span>แสดงขั้นตอนที่ Agent เรียกเครื่องมือ</span><input type="checkbox" checked={showTrace} onChange={e => toggleTrace(e.target.checked)} /></label>
         <div className="setting"><span>ล้างแชตของพื้นที่นี้<br /><small>ประวัติบันทึกสำหรับบัญชีนี้เท่านั้น</small></span>
-          <button type="button" className="secondary" disabled={busy || loading || !items.length} onClick={reset}>ล้างแชต</button></div>
+          <button type="button" className="secondary" disabled={busy || loading || clearing || !items.some(x=>x.status==='done')} onClick={()=>clearDialog.current.showModal()}>ล้างแชต</button></div>
         <div className="setting"><span>{session.username}</span><button type="button" className="secondary" onClick={()=>{stop();logout();}}>ออกจากระบบ</button></div>
         <p className="fineprint">นี่เป็น pilot ภายใน ข้อมูลและเครื่องมือยังเป็น mock ทั้งหมด</p>
       </section>}
+      <dialog className="panel modal" ref={sourceDialog} aria-labelledby="source-title"
+        onClose={()=>sourceRequest.current?.abort()}>
+        <h2 id="source-title">{source?.title || 'แหล่งข้อมูลตัวอย่าง'}</h2>
+        {source?.reference && <p className="kicker">{source.reference}</p>}
+        {source?.text ? <p>{source.text}</p> : source?.error
+          ? <p className="error" role="alert">{source.error}</p> : <p role="status">กำลังโหลดแหล่งข้อมูล…</p>}
+        <form method="dialog"><button className="secondary">ปิดแหล่งข้อมูล</button></form>
+      </dialog>
+      <dialog className="panel modal" ref={clearDialog} aria-labelledby="clear-title"
+        onCancel={event=>{if (clearing) event.preventDefault();}}>
+        <h2 id="clear-title">ล้างประวัติแชต?</h2>
+        <p>จะลบประวัติของบัญชีนี้ในพื้นที่ {record.name} เท่านั้น และกู้คืนไม่ได้</p>
+        {historyError && <p className="error" role="alert">{historyError}</p>}
+        <form method="dialog" className="modal-actions">
+          <button className="secondary" disabled={clearing}>ยกเลิก</button>
+          <button className="danger" type="button" disabled={clearing} onClick={reset}>
+            {clearing?'กำลังล้าง…':'ยืนยันล้างประวัติ'}
+          </button>
+        </form>
+      </dialog>
     </main>
   </div>;
 }
