@@ -3,7 +3,13 @@ services:
     build: .
     ports:
       - "127.0.0.1:3030:3000"
+    environment:
+      AGENT_LAB_ORIGIN: "${AGENT_LAB_ORIGIN:-http://127.0.0.1:3030}"
+      AGENT_LAB_DB_PATH: /app/state/agent.sqlite
+    volumes: [pilot-state:/app/state]
     networks: [demo]
 networks:
   demo:
     internal: true
+volumes:
+  pilot-state:

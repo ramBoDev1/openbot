@@ -4,12 +4,12 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "NEXT_TELEMETRY_DISABLED=1 next dev --hostname 127.0.0.1",
-    "build": "NEXT_TELEMETRY_DISABLED=1 next build \u0026\u0026 mkdir -p .next/standalone/.next \u0026\u0026 cp -R .next/static .next/standalone/.next/",
-    "start": "HOSTNAME=127.0.0.1 NEXT_TELEMETRY_DISABLED=1 node .next/standalone/server.js",
+    "build": "NEXT_TELEMETRY_DISABLED=1 next build && mkdir -p .next/standalone/.next && cp -R .next/static .next/standalone/.next/",
+    "start": "AGENT_LAB_DB_PATH=\"${AGENT_LAB_DB_PATH:-$PWD/.agent-lab/agent.sqlite}\" HOSTNAME=127.0.0.1 NEXT_TELEMETRY_DISABLED=1 node .next/standalone/server.js",
     "test": "node --test test/*.test.js",
     "test:e2e": "playwright test"
   },

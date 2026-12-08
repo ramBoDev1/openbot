@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test,{after} from 'node:test';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {provision,createSession,database} from '../lib/access-store.js';
+import {sessionCookie} from '../lib/http.js';
 import {parseInput, planTurn, readInput, turnEvents} from '../lib/agent.js';
 import {readEvents} from '../lib/stream.js';
 import {POST} from '../app/api/run/route.js';
 
+const dir=mkdtempSync(join(tmpdir(),'agent-unit-'));
+process.env.AGENT_LAB_DB_PATH=join(dir,'state.sqlite');
+process.env.AGENT_LAB_ORIGIN='http://127.0.0.1:3000';
+const id=await provision('unit-operator','ops','unit-tests-only-credential-12345');
+const cookie=sessionCookie(createSession(id).token,60).split(';')[0];
+after(()=>{database().close();rmSync(dir,{recursive:true,force:true});});
+
 const plan = (prompt, workspace='ops') => planTurn(parseInput({workspace,prompt}));
 const post = (payload, type='application/json') => new Request('http://localhost/api/run',
-  {method:'POST', headers:{'content-type':type}, body:JSON.stringify(payload)});
+  {method:'POST', headers:{'content-type':type,origin:'http://127.0.0.1:3000',cookie}, body:JSON.stringify(payload)});
 
 test('mock draft reads stock and policy before building a draft, with sources', () => {
   const result = plan('ร่างใบคำขอยืม OPS-014');
@@ -48,6 +60,7 @@ test('HTTP stream emits start, tool, text and done; answer is reconstructed in T
   assert.ok(events.some(e=>e.id === 'check_stock'));
   assert.match(events.filter(e=>e.type==='delta').map(e=>e.text).join(''), /เหลือ 3 ชิ้น/);
   assert.equal(events.at(-1).type,'done');
+  assert.ok(events.at(-1).id);
 });
 
 test('stream reader preserves UTF-8 bytes across transport boundaries', async () => {

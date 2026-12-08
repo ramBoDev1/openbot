@@ -1,32 +1,53 @@
-# Agent Lab · Spark Mock
+# Agent Lab · Authenticated Spark Mock Pilot
 
-เดโม Next.js/React ที่รัน Agent ได้ครบหนึ่งรอบ ตั้งแต่หน้าจอแชตไปถึง HTTP streaming, การเลือกเครื่องมือ, ผลลัพธ์ และแหล่งข้อมูลจำลอง ไม่เรียก OpenBot, LiteLLM, vLLM, โมเดลจริง, อีเมล หรือบริการอื่น ไม่ต้องใช้ API key หรือ GPU
+เดโม Next.js แบบล็อกอินสำหรับ pilot ภายใน ทดสอบ Agent ด้วยข้อมูลและเครื่องมือสมมติเท่านั้น ไม่เรียก OpenBot, โมเดลจริง หรือบริการภายนอก ไม่ต้องใช้ API key หรือ GPU
 
-## Run
+## รันในเครื่อง
 
-ใช้ Node.js 22+ กับ npm บน macOS/Linux (หรือ WSL) และรันจากโฟลเดอร์นี้:
+ใช้ Node.js 24+ กับ npm บน macOS/Linux หรือ WSL:
 
 ```sh
 npm ci
+node scripts/account.js create pilot-ops ops
+node scripts/account.js create pilot-field field
 npm run dev
 ```
 
-เปิด http://127.0.0.1:3000 แล้วกด **ร่างใบคำขอยืม OPS-014** เพื่อดู Agent เรียกตรวจสต็อก อ่านนโยบาย และจัดทำร่าง ข้อความ **ส่งใบคำขอให้หัวหน้าทีม** จะไม่ส่งอะไรออกไปจริง ตัวเลือก **ทีมภาคสนาม** ใช้ข้อมูลอีกชุดหนึ่ง
+เปิด http://127.0.0.1:3000 ตาม URL นี้ (ไม่สลับไป `localhost` เว้นแต่ตั้ง `AGENT_LAB_ORIGIN` ให้ตรงกัน) คำสั่งสร้างผู้ใช้พิมพ์รหัสผ่านสุ่ม **หนึ่งครั้งใน terminal** ส่งให้ผู้ทดสอบผ่านช่องทางส่วนตัว ไม่ใส่ใน repo หรือบันทึกกองกลาง ไม่มีผู้ใช้หรือรหัสผ่านเริ่มต้น หากต้องการนำบัญชีออก:
 
-สำหรับ production build ภายในเครื่อง: `npm run build && npm start`. สำหรับ Spark หรือเครื่อง Docker ใช้ `docker compose up --build` แล้วเปิด http://127.0.0.1:3030. Compose ใช้เครือข่าย runtime ภายในและเปิดพอร์ตผ่าน loopback เท่านั้น; การ build ครั้งแรกต้องโหลด image และ npm dependencies. ถ้าจะเปิดจากอีกเครื่องบน LAN ให้ใช้ SSH local port forwarding แทนการเปิดพอร์ตสาธารณะ:
+```sh
+node scripts/account.js remove pilot-ops
+```
+
+คำสั่ง remove เพิกถอนเซสชัน **และลบประวัติ mock ของบัญชีนั้น** ถ้าจะเปลี่ยนรหัสผ่านใน pilot ให้ลบแล้วสร้างใหม่โดยเข้าใจผลดังกล่าว ไม่รองรับ self-registration, reset password, SSO หรือ MFA
+
+ลองบัญชี `pilot-ops` กับปุ่ม **ร่างใบคำขอยืม OPS-014** แล้วเปิดรหัสแหล่งข้อมูลจากแชต ประวัติจะอยู่หลังรีเฟรช ล็อกเอาต์แล้วลอง `pilot-field`: จะเห็นเฉพาะข้อมูลของทีมภาคสนามและไม่เห็นประวัติของอีกบัญชี
+
+## รันด้วย Docker
+
+```sh
+docker compose up --build -d
+docker compose exec mock-agent node scripts/account.js create pilot-ops ops
+docker compose exec mock-agent node scripts/account.js create pilot-field field
+```
+
+เปิด http://127.0.0.1:3030. พอร์ตผูกกับ loopback และ SQLite อยู่ใน named volume. ไม่ใช้ `down -v` หากต้องการเก็บสถานะ. ใช้ SSH local forwarding เมื่อต้องลองจากอีกเครื่อง โดยให้พอร์ตปลายทางตรงกับ origin:
 
 ```sh
 ssh -N -L 3030:127.0.0.1:3030 spark-user@SPARK_LAN_IP
 ```
 
-## Flow and boundaries
+หากทดลองหลัง reverse proxy ให้ใช้ HTTPS ที่ proxy และตั้ง `AGENT_LAB_ORIGIN=https://ชื่อโฮสต์ของคุณ` ให้ตรงกับ origin ที่ผู้ใช้เปิด ห้ามเปิด dev server หรือพอร์ต HTTP ตรงสู่อินเทอร์เน็ต. `AGENT_LAB_DB_PATH` ตั้งตำแหน่งไฟล์ SQLite แบบ absolute; ใช้ไดเรกทอรีเฉพาะที่ผู้ใช้บริการเขียนได้ ไม่อยู่ใน web root และไม่แชร์กับบัญชีอื่น
 
-- **ภาพรวม:** ตัวอย่างพร้อมลองรันและสถิติภายในแท็บ
-- **แชต:** POST ไปยัง `/api/run` บน origin เดียวกันและอ่านข้อความแบบ NDJSON; แสดงขั้นตอนของเครื่องมือและรหัสแหล่งข้อมูล
-- **Agent:** ตัวรันตามกฎใน `lib/agent.js` เรียกเครื่องมือจำลองใน `lib/tools.js` จากข้อมูลใน `lib/fixtures.js`; ตอบว่าไม่พบเมื่อไม่มีข้อมูล ไม่ส่งหรือแก้ไขระบบใด
-- **ตั้งค่า:** ซ่อน/แสดง trace และล้างประวัติของพื้นที่ที่เลือก ประวัติอยู่ในหน่วยความจำของแท็บ ไม่ถูกบันทึกลงเซิร์ฟเวอร์
+## สิทธิ์และขอบเขต
 
-พื้นที่ทั้งสองใช้เพื่อสาธิตการแยกชุดข้อมูลเท่านั้น ไม่ใช่ระบบล็อกอินหรือการแยก tenant ที่ปลอดภัย ห้ามใส่ข้อมูลจริง ห้ามเผยแพร่เป็น SaaS โดยใช้เดโมนี้แทนระบบ auth หรือกำหนดสิทธิ์ การนำ OpenBot มาใช้จริงเป็นขั้นแยกหลังยืนยันไลเซนส์และสถาปัตยกรรม
+- ตรวจคุกกี้เซสชันและสมาชิก workspace ฝั่งเซิร์ฟเวอร์สำหรับการรัน Agent การอ่านเอกสาร และการอ่าน/ล้างประวัติ ไม่อาศัย workspace selector เพื่ออนุญาต
+- ประวัติผูกกับบัญชีและ workspace; สมาชิกสองคนใน workspace เดียวกันไม่สามารถดูประวัติส่วนตัวของกันและกันได้ ข้อมูลเอกสาร mock ภายใน workspace อ่านได้ตามสมาชิก
+- รหัสผ่านเก็บแบบ salted scrypt; เก็บแฮชของ opaque session token ใน SQLite; session หมดอายุหลัง 24 ชม. หรือถูกเพิกถอนเมื่อล็อกเอาต์ คุกกี้ HttpOnly และ SameSite=Strict; HTTPS ใช้ Secure และ `__Host-`. การเขียนต้องมาจาก origin ที่ตั้งไว้
+- เก็บเฉพาะ 100 รอบล่าสุดต่อบัญชีต่อ workspace และแสดง 25 รอบล่าสุด ใส่เฉพาะข้อมูลสมมติ ผู้ทดสอบล้างประวัติของตนเองใน Settings ได้
+- จำกัดความถี่การล็อกอินในหน่วยความจำของ process และออกแบบให้รัน **เพียงหนึ่ง instance** ตอน pilot; ยังไม่มีการจัดเก็บ audit log แบบรวมศูนย์, retention ตามเวลา, การสำรอง/กู้คืนที่ผ่านการซ้อม หรือการประเมินโหลดบน Spark
+
+ก่อนเปิดเป็น SaaS จริง ให้มี IdP/SSO และ MFA ตามนโยบายองค์กร, shared rate limits, durable DB พร้อม backup/restore และ audit, review การแยก tenant และทดสอบทราฟฟิก ข้อมูลจริงและการเรียกเครื่องมือที่เขียนหรือส่งต้องทำในงานแยกหลังยืนยันสิทธิ์และสถาปัตยกรรม
 
 ## Tests
 
@@ -36,4 +57,4 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-ตั้ง `PLAYWRIGHT_CHROMIUM_EXECUTABLE` ได้ถ้าจะใช้ Chromium ที่ติดตั้งอยู่แล้ว การทดสอบ browser ใช้ production build และตรวจรอบแชตจริงผ่าน API ในเครื่อง ตั้งแต่ผลลัพธ์, trace, แหล่งอ้างอิง, ตั้งค่า, การแยกข้อมูล ไปจนถึงการไม่ส่งคำขอออกจากหน้าเว็บไปยัง origin อื่น
+Playwright ใช้ production build, SQLite ชั่วคราวและรหัสผ่านทดสอบสุ่ม ตรวจเข้าระบบ, แยกข้อมูลด้วยสองบัญชี, เอกสาร, ปฏิเสธการส่งจริง, ประวัติหลังรีเฟรชและการเพิกถอนเซสชัน ตั้ง `PLAYWRIGHT_CHROMIUM_EXECUTABLE` ได้หากระบบมี Chromium อยู่แล้ว
