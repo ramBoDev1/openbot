@@ -9,3 +9,5 @@ const dual=await provision('demo-dual','ops',AGENT_LAB_E2E_PASSWORD);
 database().prepare('INSERT INTO membership VALUES (?,?)').run(dual,'field');
 await provision('demo-guard','field',AGENT_LAB_E2E_PASSWORD);
 await provision('demo-layout','ops',AGENT_LAB_E2E_PASSWORD);
+await provision('demo-phone','ops',AGENT_LAB_E2E_PASSWORD);
+await provision('demo-desktop','ops',AGENT_LAB_E2E_PASSWORD);
