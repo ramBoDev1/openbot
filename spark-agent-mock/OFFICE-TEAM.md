@@ -1,0 +1,22 @@
+# OpenBot office team
+
+This opt-in web mode uses OpenBot 0.87.0 and a tool-free ACP model named `office/nemotron-3.5-lightning`. The browser can create and edit role profiles and run one bounded office exercise. Select a lead and reviewer, approve the draft, approve the handoff and approve the return to the lead. Refresh the channel to see the native task states and agent replies.
+
+The web application saves the role as the OpenBot title and writes instructions into the description and the agent's native instruction file. It reads those values back after saving. Each assignment is an explicitly addressed message in the same native OpenBot channel. The web operator confirms the routing. This release has no autonomous delegation, external actions, or general-purpose channel editor.
+
+## Private setup
+
+Start from the isolated setup in [OPENBOT-PILOT.md](OPENBOT-PILOT.md). Use a fresh web process, database, private bridge and native runtime for each account/workspace pair. Persist the OpenBot home in a dedicated owner-only directory. The service requires these settings:
+
+- Build with `NEXT_PUBLIC_OPENBOT_OFFICE=1`; run with `OPENBOT_OFFICE_MODE=1`. Retain the existing authenticated session configuration and bind the web server to loopback.
+- Set `OPENBOT_PILOT_ACCOUNT_ID`, `OPENBOT_PILOT_WORKSPACE` and `OPENBOT_PILOT_BRIDGE` for each dedicated process. The bridge contains a private session file and Team API socket. Keep mock endpoints unavailable in office mode.
+- Register ACP source `office` in the dedicated runtime. Its command is an isolated Python interpreter running the original adapter in `office/acp.py`. The adapter implements model discovery and text completion. It exposes no tools.
+- Run `office/broker.py` outside the OpenBot network namespace with a private `OFFICE_MODEL_SOCKET`, the dedicated `AGENT_LAB_DB_PATH` and the authorized loopback `AI_BASE_URL` and `AI_API_KEY`. Mount the private model socket directory read-only at `/model` inside that team's sandbox. Provider credentials stay with the broker.
+- Retain the private database across web and broker restarts. Each confirmation consumes a scoped operation. Native messages carry short-lived tickets. The broker builds a fixed-model request from approved data and permits a single generation per ticket. Repeated delivery may read its cached answer. After an uncertain failure, inspect the runtime before submitting fresh work.
+- The broker uses standard-library HTTP with a literal loopback destination and has no cloud fallback. The runtime requires neither LAN access nor access to the operator's home. Provision production tenant isolation, service management and retention separately before expanding beyond this local pilot.
+
+## Verification
+
+Run `node --test test/*.test.js` and `python3 -B test/office-broker.py`. The opt-in integration test `node test/pilot/office-live.mjs` expects two installed disposable teams. Set `OFFICE_TEST_ORIGIN`, `OFFICE_TEST_LOGIN`, `OFFICE_PEER_ORIGIN`, and `OFFICE_PEER_LOGIN`. Each login file contains two lines, username then password, and should be readable only by the operator. Set `OFFICE_EVIDENCE_DIR` to an existing private directory to capture browser screens and real runtime records. The test creates two native profiles and a real channel, so run it only against designated synthetic workspaces.
+
+[Pinned Team API](https://github.com/nightly-labs/openbot/blob/v0.87.0/docs/architecture/team-api.md) · [Agents](https://github.com/nightly-labs/openbot/blob/v0.87.0/docs/architecture/agents.md) · [Channels](https://github.com/nightly-labs/openbot/blob/v0.87.0/docs/architecture/channels-and-messaging.md)
