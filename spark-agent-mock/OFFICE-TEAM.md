@@ -20,3 +20,11 @@ Start from the isolated setup in [OPENBOT-PILOT.md](OPENBOT-PILOT.md). Use a fre
 Run `node --test test/*.test.js` and `python3 -B test/office-broker.py`. The opt-in integration test `node test/pilot/office-live.mjs` expects two installed disposable teams. Set `OFFICE_TEST_ORIGIN`, `OFFICE_TEST_LOGIN`, `OFFICE_PEER_ORIGIN`, and `OFFICE_PEER_LOGIN`. Each login file contains two lines, username then password, and should be readable only by the operator. Set `OFFICE_EVIDENCE_DIR` to an existing private directory to capture browser screens and real runtime records. The test creates two native profiles and a real channel, so run it only against designated synthetic workspaces.
 
 [Pinned Team API](https://github.com/nightly-labs/openbot/blob/v0.87.0/docs/architecture/team-api.md) · [Agents](https://github.com/nightly-labs/openbot/blob/v0.87.0/docs/architecture/agents.md) · [Channels](https://github.com/nightly-labs/openbot/blob/v0.87.0/docs/architecture/channels-and-messaging.md)
+
+## Direct chat
+
+Select an office agent, type a message and press the send arrow. The agent conversation opens by default. The plus menu retains profile setup and confirmed channel assignments. Direct messages go through the native OpenBot agent messages route with a team-bound, single-use inference ticket. The broker sends at most ten preceding native messages from that agent and the current text to local Nemotron. It supplies no model tools.
+
+A message can contain up to 2,000 characters. The client polls native conversation state while waiting for a reply. A failed send leaves the draft editable. Retrying the same text after a lost acknowledgement reuses its request ID, including after reloading the same browser tab. If native delivery is uncertain the server blocks resubmission under that ID; refresh history before proceeding. The tab stores only a digest and pending request ID.
+
+With two disposable teams and the same environment settings as the office integration test, run `node test/pilot/direct-chat-live.mjs` after `node test/pilot/office-live.mjs`. The tests send synthetic text and verify native replies, recall after reload, replay, account isolation and acknowledgement loss.
