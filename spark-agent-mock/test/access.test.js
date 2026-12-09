@@ -95,3 +95,19 @@ test('HTTPS uses host-only Secure cookies and invalid HTTP public configuration 
     assert.throws(()=>sessionCookie('test',5));
   } finally {process.env.AGENT_LAB_ORIGIN=origin;}
 });
+
+test('OpenBot pilot refuses creation before any model or network call',async t=>{
+  const {POST:create}=await import('../app/api/openbot/agents/route.js');
+  const network=t.mock.method(globalThis,'fetch',()=>{throw Error('unexpected network access');});
+  const path='/api/openbot/agents';
+  const post=(user,workspace,from=origin)=>create(request(path,{method:'POST',user,from,body:{name:'Synthetic helper',workspace}}));
+  assert.equal((await post(undefined,'ops')).status,401);
+  assert.equal((await post(field,'ops')).status,403);
+  assert.equal((await post(ops,'ops','https://invalid.example')).status,403);
+  for(const member of [ops,peer]){
+    const result=await post(member,'ops');
+    assert.equal(result.status,409);
+    assert.deepEqual(Object.keys(await result.json()),['error']);
+  }
+  assert.equal(network.mock.callCount(),0);
+});
