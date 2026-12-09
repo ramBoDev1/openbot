@@ -1,0 +1,150 @@
+import http from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {database} from './access-store.js';
+import {requireSession,requireWorkspace} from './access.js';
+import {failure,HttpError,json,readJson,sameOrigin} from './http.js';
+
+const stages=['Draft a two-sentence agenda for a synthetic office meeting about restocking 12 notebooks.',
+  'Review the draft for clarity and check that the quantity is 12 notebooks.',
+  'Write the final two-sentence agenda using the draft and review.'];
+const intro='Introduce your office role in one short sentence.';
+const caps='agent-create-model,agent-create-operation-v1,agent-instructions-v1,channel-chats-v1';
+const guid=()=>randomUUID();
+const invalid=(message,status=400)=>{throw new HttpError(message,status)};
+function bounded(value,max){
+  if(typeof value!=='string'||!value.trim()||value.length>max||/[\x00-\x1f]/.test(value)) invalid('Invalid profile field');
+  return value.trim();
+}
+async function team(dir,method,path,data){
+  const token=(await readFile(join(dir,'session'),'utf8')).trim();
+  return new Promise((resolve,reject)=>{
+    const req=http.request({socketPath:join(dir,'team.sock'),path,method,signal:AbortSignal.timeout(18000),
+      headers:{authorization:'Bearer '+token,'content-type':'application/json','OpenBot-App-Version':'0.87.0',
+        'OpenBot-Protocol-Version':'9','OpenBot-Capabilities':caps}},res=>{
+      const chunks=[];let size=0;
+      res.on('error',reject);res.on('data',c=>{size+=c.length;if(size>1048576)res.destroy(Error('Response too large'));else chunks.push(c)});
+      res.on('end',()=>{try{
+        if(res.statusCode<200||res.statusCode>=300)throw new HttpError('OpenBot declined the operation (HTTP '+res.statusCode+')',502);
+        resolve(JSON.parse(Buffer.concat(chunks).toString()));
+      }catch(e){reject(e)}});
+    });
+    req.on('error',reject);req.end(data===undefined?undefined:JSON.stringify(data));
+  });
+}
+function schema(db){
+  db.exec(`CREATE TABLE IF NOT EXISTS office_intent(id TEXT PRIMARY KEY,owner TEXT,workspace TEXT,body TEXT,state TEXT,result TEXT,expires INTEGER);
+    CREATE TABLE IF NOT EXISTS office_turn(ticket TEXT PRIMARY KEY,prompt TEXT NOT NULL,claimed INTEGER DEFAULT 0,expires INTEGER);
+    CREATE TABLE IF NOT EXISTS office_stage(channel TEXT,step INTEGER,PRIMARY KEY(channel,step));
+    CREATE UNIQUE INDEX IF NOT EXISTS office_first_confirm ON office_intent(owner,workspace,body) WHERE state='sending';`);
+}
+function ticket(db,prompt){
+  const id=guid().replaceAll('-','');
+  db.prepare("INSERT INTO office_turn(ticket,prompt,expires) VALUES(?,?,unixepoch()+180)").run(id,prompt);
+  return 'OFFICE-TURN:'+id;
+}
+function safeId(value){if(typeof value!=='string'||!/^[A-Za-z0-9-]{1,100}$/.test(value))invalid('Invalid record');return value}
+async function profiles(dir){
+  const rows=await team(dir,'GET','/v1/agents');
+  return rows.map(a=>({id:safeId(a.id),name:a.name,role:a.title||'',description:a.description||''}));
+}
+const readInstructions=(dir,agentId)=>team(dir,'POST','/v1/admin/agents/instructions',{agentId});
+async function details(dir,id){
+  const profile=(await profiles(dir)).find(a=>a.id===id);
+  if(!profile)invalid('Unknown agent',404);
+  return {...profile,instructions:(await readInstructions(dir,id)).text};
+}
+async function saveProfile(dir,id,p,expected){
+  await team(dir,'PATCH','/v1/agents/'+safeId(id),{name:p.name,title:p.role,description:p.instructions});
+  await team(dir,'POST','/v1/admin/agents/instructions/save',{agentId:id,text:p.instructions,expected});
+  const saved=await details(dir,id);
+  if(saved.name!==p.name||saved.role!==p.role||saved.instructions!==p.instructions)invalid('Profile read-back differs',502);
+  return saved;
+}
+async function channel(dir,id){
+  const p=await team(dir,'POST','/v1/channels/read',{channelId:safeId(id)});
+  return {id:p.channel.id,lead:p.channel.leadAgentId,members:p.channel.members.map(m=>m.agentId),
+    tasks:p.tasks.map(t=>({id:t.id,agent:t.ownerAgentId,state:t.state})),
+    replies:p.messages.filter(m=>m.author.kind==='agent'&&!m.superseded&&m.message.text?.trim()).map(m=>({
+      id:m.id,agent:m.author.id,text:m.message.text.slice(0,3500),task:m.taskId}))};
+}
+const command=(dir,body)=>team(dir,'POST','/v1/channels/commands',body);
+async function prepare(dir,input){
+  if(['create','edit'].includes(input.kind)){
+    const p={kind:input.kind,name:bounded(input.name,48),role:bounded(input.role,64),instructions:bounded(input.instructions,600)};
+    if(input.kind==='create')return {...p,firstTask:intro};
+    const current=await details(dir,safeId(input.agent));
+    return {...p,agent:current.id,expected:current.instructions};
+  }
+  if(input.kind==='start'){
+    const ids=(await profiles(dir)).map(a=>a.id);
+    if(input.lead===input.reviewer||![input.lead,input.reviewer].every(id=>ids.includes(id)))invalid('Choose two different team agents');
+    return {kind:'start',lead:input.lead,reviewer:input.reviewer,assignment:stages[0]};
+  }
+  if(input.kind==='advance'){
+    const ch=await channel(dir,input.channel);
+    const step=input.step;
+    if(![1,2].includes(step)||ch.members.length!==2)invalid('Invalid office step');
+    const reviewer=ch.members.find(a=>a!==ch.lead);
+    const prior=ch.replies.filter(m=>m.agent===(step===1?ch.lead:reviewer)&&ch.tasks.some(t=>t.id===m.task&&t.state==='completed')).at(-1);
+    if(!prior)invalid('Previous role has not completed its assignment',409);
+    const draft=ch.replies.find(m=>m.agent===ch.lead);
+    return {kind:'advance',channel:ch.id,step,agent:step===1?reviewer:ch.lead,previous:prior.id,
+      context:step===2?[draft?.text,prior.text].filter(Boolean).join('\n'):prior.text,assignment:stages[step]};
+  }
+  invalid('Unknown office action');
+}
+async function perform(db,dir,id,p){
+  if(p.kind==='create'){
+    const marker=ticket(db,JSON.stringify({assignment:intro,role:p.role,instructions:p.instructions}));
+    const a=await team(dir,'POST','/v1/agents',{name:p.name,description:p.instructions,avatarHue:null,avatarSeed:'office',
+      provider:'acp',model:'office/nemotron-3.5-lightning',initialMessage:intro+' '+marker,operationId:id});
+    return {profile:await saveProfile(dir,a.id,p,(await readInstructions(dir,a.id)).text)};
+  }
+  if(p.kind==='edit')return {profile:await saveProfile(dir,p.agent,p,p.expected)};
+  const first=p.kind==='start', channelId=first?'office-'+id:p.channel,step=first?0:p.step;
+  if(!first&&!db.prepare('SELECT 1 FROM office_stage WHERE channel=? AND step=?').get(channelId,step-1))invalid('Unknown preceding assignment',409);
+  if(!db.prepare('INSERT OR IGNORE INTO office_stage VALUES(?,?)').run(channelId,step).changes)invalid('Assignment already submitted',409);
+  if(first)await command(dir,{type:'save',channelId,operationId:guid(),draft:{name:'Office agenda',title:'Notebook restocking',instructions:'Three manually approved office assignments.',members:[{agentId:p.lead},{agentId:p.reviewer}],leadAgentId:p.lead}});
+  const agent=first?p.lead:p.agent,profile=await details(dir,agent);
+  const marker=ticket(db,JSON.stringify({assignment:p.assignment,role:profile.role,instructions:profile.instructions,exercise:stages[0],prior:p.context||''}));
+  await command(dir,{type:'send',operationId:id,channelId,text:p.assignment+' '+marker,recipientAgentId:agent,
+    replyToMessageId:null,attachmentDraftIds:[]});
+  return {channel:channelId,step};
+}
+export async function office(request){
+  try{
+    sameOrigin(request);
+    const session=requireSession(request),input=await readJson(request,16384);
+    const account=session.account.id,workspace=requireWorkspace(session,input.workspace).id;
+    if(process.env.OPENBOT_OFFICE_MODE!=='1')invalid('Office is offline',503);
+    if(account!==process.env.OPENBOT_PILOT_ACCOUNT_ID||workspace!==process.env.OPENBOT_PILOT_WORKSPACE)invalid('Office unavailable',403);
+    const dir=process.env.OPENBOT_PILOT_BRIDGE;if(!dir)invalid('Office is offline',503);
+    const db=database();schema(db);
+    if(input.action==='list')return json({profiles:await profiles(dir),channels:db.prepare('SELECT channel AS id,MAX(step) AS step FROM office_stage GROUP BY channel').all()
+      .filter(c=>db.prepare("SELECT 1 FROM office_intent WHERE owner=? AND workspace=? AND state='done' AND json_extract(result,'$.channel')=?").get(account,workspace,c.id))});
+    if(input.action==='profile')return json(await details(dir,safeId(input.agent)));
+    if(input.action==='channel'||input.action==='preview'&&input.kind==='advance'){
+      const known=db.prepare("SELECT 1 FROM office_intent WHERE owner=? AND workspace=? AND state='done' AND json_extract(result,'$.channel')=?").get(account,workspace,safeId(input.channel));
+      if(!known)invalid('Unknown office assignment',404);
+    }
+    if(input.action==='channel')return json(await channel(dir,input.channel));
+    if(input.action==='preview'){
+      const body=await prepare(dir,input),id=guid();db.prepare("INSERT INTO office_intent VALUES(?,?,?,?,'pending',NULL,unixepoch()+300)").run(id,account,workspace,JSON.stringify(body));
+      return json({id,body});
+    }
+    const row=db.prepare('SELECT * FROM office_intent WHERE owner=? AND workspace=? AND id=?').get(account,workspace,safeId(input.id));
+    if(!row)invalid('Unknown confirmation',404);
+    if(input.action==='cancel'){
+      if(!db.prepare("UPDATE office_intent SET state='cancelled' WHERE id=? AND state='pending'").run(row.id).changes)invalid('Already submitted',409);
+      return json({cancelled:true});
+    }
+    if(input.action!=='confirm'||JSON.stringify(input.body)!==row.body)invalid('Confirm the exact preview');
+    if(row.state==='done')return json(JSON.parse(row.result));
+    if(!db.prepare("UPDATE office_intent SET state='sending' WHERE id=? AND state='pending' AND expires>=unixepoch()").run(row.id).changes)invalid('Already submitted, cancelled or expired',409);
+    const result=await perform(db,dir,row.id,JSON.parse(row.body));
+    db.prepare("UPDATE office_intent SET state='done',result=? WHERE id=?").run(JSON.stringify(result),row.id);
+    return json(result,201);
+  }catch(e){return failure(e)}
+}
