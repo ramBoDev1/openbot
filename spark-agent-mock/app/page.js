@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import {OfficeTeam} from './office-team.js';
 import {OpenBotPilot} from './openbot-pilot.js';
 import { TOOLS, examples } from '../lib/ui-data.js';
 import { readEvents } from '../lib/stream.js';
@@ -56,6 +57,7 @@ export default function Home() {
       <button className="primary" disabled={pending}>{pending?'กำลังเข้าสู่ระบบ…':'เข้าสู่ระบบ'}</button>
     </form></main>;
   if (!session.workspaces.length) return <main className="login"><p>บัญชีนี้ยังไม่มีสิทธิ์เข้า workspace</p><button className="secondary" onClick={logout}>ออกจากระบบ</button>{error&&<p role="alert">{error}</p>}</main>;
+  if(process.env.NEXT_PUBLIC_OPENBOT_OFFICE==='1')return <OfficeTeam workspace={session.workspaces[0].id} logout={logout}/>;
   return <Portal key={session.username} session={session} logout={logout} logoutError={error} expired={()=>{setError('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');setSession(null);}} />;
 }
 
