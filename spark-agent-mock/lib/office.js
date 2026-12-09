@@ -62,9 +62,26 @@ async function saveProfile(dir,id,p,expected){
   if(saved.name!==p.name||saved.role!==p.role||saved.instructions!==p.instructions)invalid('Profile read-back differs',502);
   return saved;
 }
+// Native office prompts carry a short-lived model ticket that is server-only.
+function displayText(text){
+  return typeof text==='string'?text.replace(/OFFICE-TURN:[a-f0-9]{32}/gi,'').trim().slice(0,3500):'';
+}
+async function conversation(dir,id){
+  const profile=await details(dir,id);
+  const log=await team(dir,'GET','/v1/agents/'+id+'/conversation');
+  const messages=log.messages.filter(m=>
+    m.author==='user'||(['assistant','agent'].includes(m.author)&&[null,undefined,'final_answer'].includes(m.itemType))
+  ).slice(-100).map(m=>({id:m.id,author:m.author==='user'?'You':profile.name,own:m.author==='user',
+    text:displayText(m.text),at:m.createdAt})).filter(m=>m.text);
+  return {profile,messages};
+}
 async function channel(dir,id){
   const p=await team(dir,'POST','/v1/channels/read',{channelId:safeId(id)});
-  return {id:p.channel.id,lead:p.channel.leadAgentId,members:p.channel.members.map(m=>m.agentId),
+  return {id:p.channel.id,name:p.channel.name,title:p.channel.title,
+    messages:p.messages.filter(m=>!m.superseded&&['agent','member'].includes(m.author.kind)).slice(-100)
+      .map(m=>({id:m.id,author:m.author.kind==='member'?'You':m.author.name,own:m.author.kind==='member',
+        text:displayText(m.message.text),at:m.message.createdAt})).filter(m=>m.text),
+    lead:p.channel.leadAgentId,members:p.channel.members.map(m=>m.agentId),
     tasks:p.tasks.map(t=>({id:t.id,agent:t.ownerAgentId,state:t.state})),
     replies:p.messages.filter(m=>m.author.kind==='agent'&&!m.superseded&&m.message.text?.trim()).map(m=>({
       id:m.id,agent:m.author.id,text:m.message.text.slice(0,3500),task:m.taskId}))};
@@ -122,8 +139,15 @@ export async function office(request){
     if(account!==process.env.OPENBOT_PILOT_ACCOUNT_ID||workspace!==process.env.OPENBOT_PILOT_WORKSPACE)invalid('Office unavailable',403);
     const dir=process.env.OPENBOT_PILOT_BRIDGE;if(!dir)invalid('Office is offline',503);
     const db=database();schema(db);
-    if(input.action==='list')return json({profiles:await profiles(dir),channels:db.prepare('SELECT channel AS id,MAX(step) AS step FROM office_stage GROUP BY channel').all()
-      .filter(c=>db.prepare("SELECT 1 FROM office_intent WHERE owner=? AND workspace=? AND state='done' AND json_extract(result,'$.channel')=?").get(account,workspace,c.id))});
+    if(input.action==='list'){
+      const rows=db.prepare("SELECT json_extract(result,'$.channel') AS id,MAX(json_extract(result,'$.step')) AS step FROM office_intent WHERE owner=? AND workspace=? AND state='done' AND json_extract(result,'$.channel') IS NOT NULL GROUP BY json_extract(result,'$.channel')").all(account,workspace);
+      const allowed=new Map(rows.map(row=>[row.id,row.step]));
+      const native=await team(dir,'GET','/v1/channels');
+      const channels=native.filter(c=>allowed.has(c.id)).map(c=>({id:c.id,step:allowed.get(c.id),name:c.name,title:c.title,
+        preview:displayText(c.lastMessage?.text).slice(0,160),at:c.lastMessage?.at||c.createdAt}));
+      return json({profiles:await profiles(dir),channels});
+    }
+    if(input.action==='conversation')return json(await conversation(dir,safeId(input.agent)));
     if(input.action==='profile')return json(await details(dir,safeId(input.agent)));
     if(input.action==='channel'||input.action==='preview'&&input.kind==='advance'){
       const known=db.prepare("SELECT 1 FROM office_intent WHERE owner=? AND workspace=? AND state='done' AND json_extract(result,'$.channel')=?").get(account,workspace,safeId(input.channel));

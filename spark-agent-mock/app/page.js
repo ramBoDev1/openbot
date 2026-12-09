@@ -47,10 +47,10 @@ export default function Home() {
   }
 
   if (session===undefined) return <main className="login"><p role="status">กำลังตรวจสอบการเข้าสู่ระบบ…</p></main>;
-  if (!session) return <main className="login">
+  if (!session) return <main className={process.env.NEXT_PUBLIC_OPENBOT_OFFICE==='1'?'login ow-login':'login'}>
     <form className="panel login-card" onSubmit={login}>
-      <p className="kicker">AGENT LAB / PRIVATE PILOT</p><h1>เข้าสู่ระบบ</h1>
-      <p>ใช้บัญชีทดสอบที่ผู้ดูแลสร้างให้ ข้อมูลในเดโมเป็นข้อมูลสมมติเท่านั้น</p>
+      <p className="kicker">{process.env.NEXT_PUBLIC_OPENBOT_OFFICE==='1'?'OpenBot · Office workspace':'AGENT LAB / PRIVATE PILOT'}</p><h1>เข้าสู่ระบบ</h1>
+      <p>{process.env.NEXT_PUBLIC_OPENBOT_OFFICE==='1'?'ใช้บัญชีของคุณเพื่อเปิดแชตและช่องงานของทีม':'ใช้บัญชีทดสอบที่ผู้ดูแลสร้างให้ ข้อมูลในเดโมเป็นข้อมูลสมมติเท่านั้น'}</p>
       <label>ชื่อผู้ใช้<input name="username" autoComplete="username" required maxLength={40} /></label>
       <label>รหัสผ่าน<input name="password" autoComplete="current-password" required type="password" maxLength={128} /></label>
       {error && <p className="error" role="alert">{error}</p>}

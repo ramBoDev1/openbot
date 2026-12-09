@@ -1,39 +1,111 @@
 'use client';
-import {useEffect,useState} from 'react';
-const blank={name:'',role:'',instructions:''};
+import {useEffect,useRef,useState} from 'react';
+import './office-workspace.css';
+
+const emptyProfile={name:'',role:'',instructions:''};
+const initials=name=>(name||'?').split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
+const date=value=>value?new Date(value).toLocaleDateString(undefined,{month:'short',day:'numeric'}):'';
+const stamp=value=>value?new Date(value).toLocaleString(undefined,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'';
+function Face({name}){return <span aria-hidden="true" className="ow-face" style={{'--hue':Array.from(name||'').reduce((n,c)=>n+c.charCodeAt(0),0)%360}}>{initials(name)}</span>}
+function Modal({title,close,children}){
+  const ref=useRef(null);
+  useEffect(()=>{const d=ref.current;d.showModal();return()=>d.close()},[]);
+  return <dialog className="ow-dialog" aria-label={title} ref={ref} onCancel={e=>{e.preventDefault();close()}}>
+    <header><h2>{title}</h2><button aria-label="Close" onClick={close}>×</button></header>{children}</dialog>;
+}
 export function OfficeTeam({workspace,logout}){
-  const [profiles,setProfiles]=useState([]),[form,setForm]=useState(blank),[edit,setEdit]=useState('');
+  const [items,setItems]=useState({profiles:[],channels:[]}),[selected,setSelected]=useState(null);
+  const [pane,setPane]=useState('chat'),[filter,setFilter]=useState('All'),[query,setQuery]=useState('');
+  const [dialog,setDialog]=useState(''),[form,setForm]=useState(emptyProfile),[edit,setEdit]=useState('');
   const [lead,setLead]=useState(''),[reviewer,setReviewer]=useState(''),[preview,setPreview]=useState(null);
-  const [channels,setChannels]=useState([]),[current,setCurrent]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[collapsed,setCollapsed]=useState(false);
+  const timeline=useRef(null),locked=useRef(false);
   async function post(data){
     const res=await fetch('/api/office',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspace,...data})});
-    const value=await res.json();if(!res.ok)throw Error(value.error);return value;
+    const body=await res.json();if(!res.ok)throw Error(body.error);return body;
   }
-  async function refresh(id){
-    const data=await post({action:'list'});setProfiles(data.profiles);setChannels(data.channels);
-    if(id)setCurrent(await post({action:'channel',channel:id}));
+  async function act(fn){
+    if(locked.current)return;locked.current=true;setBusy(true);setError('');
+    try{await fn()}catch(e){setError(e.message)}finally{locked.current=false;setBusy(false)}
   }
-  async function act(fn){setBusy(true);setError('');try{await fn()}catch(e){setError(e.message)}finally{setBusy(false)}}
-  useEffect(()=>{act(()=>refresh())},[workspace]);
-  const review=data=>act(async()=>setPreview(await post({action:'preview',...data})));
-  const selected=channels.find(c=>c.id===current?.id);
-  return <main className="panel" style={{maxWidth:880,margin:'1rem auto',padding:'1.5rem'}}>
-    <header><h1>OpenBot office team</h1><p>{workspace} · Nemotron 3.5 Lightning</p><button onClick={logout}>Sign out</button></header>
-    {error&&<p role="alert">{error}</p>}
-    {preview?<section><h2>Review before sending</h2><dl>{Object.entries(preview.body).filter(([k])=>k!=='expected').map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-      <button disabled={busy} onClick={()=>act(async()=>{const result=await post({action:'confirm',...preview});setPreview(null);setForm(blank);setEdit('');await refresh(result.channel||current?.id)})}>Confirm and send</button>
-      <button disabled={busy} onClick={()=>act(async()=>{await post({action:'cancel',id:preview.id});setPreview(null)})}>Cancel</button></section>:
-    <><section><h2>Team members</h2>{profiles.map(a=><button key={a.id} disabled={busy} onClick={()=>act(async()=>{const p=await post({action:'profile',agent:a.id});setForm(p);setEdit(a.id)})}>{a.name} · {a.role}</button>)}
-      <h3>{edit?'Edit agent':'New agent'}</h3>{['name','role','instructions'].map(k=><label key={k}>{k}<input value={form[k]} maxLength={{name:48,role:64,instructions:600}[k]} onChange={e=>setForm({...form,[k]:e.target.value})}/></label>)}
-      <button disabled={busy||!form.name||!form.role||!form.instructions} onClick={()=>review({kind:edit?'edit':'create',agent:edit,...form})}>Review profile</button>
-      {edit&&<button onClick={()=>{setEdit('');setForm(blank)}}>New agent</button>}</section>
-      <section><h2>Office assignment</h2><p>Draft, review and finalize an agenda for restocking 12 notebooks. Confirm each handoff.</p>
-      {[['Lead',lead,setLead],['Reviewer',reviewer,setReviewer]].map(([label,value,change])=><label key={label}>{label}<select value={value} onChange={e=>change(e.target.value)}><option value="">Choose agent</option>{profiles.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>)}
-      <button disabled={busy||!lead||!reviewer||lead===reviewer} onClick={()=>review({kind:'start',lead,reviewer})}>Review assignment</button>
-      {channels.map(c=><button key={c.id} onClick={()=>act(()=>refresh(c.id))}>Open {c.id}</button>)}
-      {current&&<article><h3>Channel results</h3><p>{current.id}</p>{current.tasks.map(t=><p key={t.id}>{profiles.find(p=>p.id===t.agent)?.name} · {t.state} · {t.id}</p>)}
-      {current.replies.map(r=><p key={r.id}><strong>{profiles.find(p=>p.id===r.agent)?.name}</strong> {r.text}</p>)}
-      <button disabled={busy} onClick={()=>act(()=>refresh(current.id))}>Refresh status</button>
-      {selected&&selected.step<2&&<button disabled={busy} onClick={()=>review({kind:'advance',channel:current.id,step:selected.step+1})}>{selected.step===0?'Review handoff to reviewer':'Review return to lead'}</button>}</article>}</section></>}
+  async function list(){const data=await post({action:'list'});setItems(data);return data}
+  async function open(kind,id,remember=true){
+    const data=kind==='channel'?await post({action:'channel',channel:id}):await post({action:'conversation',agent:id});
+    setSelected({kind,id,...data});setPane('chat');
+    const hash='#'+kind+'/'+encodeURIComponent(id);
+    if(remember&&location.hash!==hash)history.pushState(null,'',hash);
+  }
+  useEffect(()=>{
+    async function restore(){
+      const data=await list(),[kind,id]=location.hash.slice(1).split('/');
+      if(kind==='agent'&&data.profiles.some(p=>p.id===id))await open(kind,id,false);
+      else if(kind==='channel'&&data.channels.some(c=>c.id===id))await open(kind,id,false);
+      else if(data.channels[0])await open('channel',data.channels[0].id,false);
+      else if(data.profiles[0])await open('agent',data.profiles[0].id,false);
+      else setPane('workspace');
+    }
+    const navigate=()=>act(restore);
+    navigate();window.addEventListener('popstate',navigate);
+    return()=>window.removeEventListener('popstate',navigate);
+  },[workspace]);
+  useEffect(()=>{if(timeline.current)timeline.current.scrollTop=timeline.current.scrollHeight},[selected]);
+  const agent=selected?.profile,channel=items.channels.find(c=>c.id===selected?.id);
+  const name=agent?.name||selected?.name||'Chats';
+  const profile=id=>items.profiles.find(a=>a.id===id);
+  const showProfile=()=>{setEdit(agent.id);setForm({name:agent.name,role:agent.role,instructions:agent.instructions});setDialog('profile')};
+  const newProfile=()=>{setEdit('');setForm(emptyProfile);setDialog('profile')};
+  function assignment(){setLead(agent?.id||'');setReviewer('');setDialog('assignment')}
+  const review=data=>act(async()=>{setPreview(await post({action:'preview',...data}));setDialog('confirm')});
+  const close=()=>act(async()=>{if(preview)await post({action:'cancel',id:preview.id});setPreview(null);setDialog('')});
+  const confirm=()=>act(async()=>{const r=await post({action:'confirm',...preview});setPreview(null);setDialog('');
+    await list();if(r.profile)await open('agent',r.profile.id);else if(r.channel)await open('channel',r.channel)});
+  const rows=[...items.profiles.map(a=>({kind:'agent',id:a.id,name:a.name,tag:a.role,detail:a.description})),
+    ...items.channels.map(c=>({kind:'channel',id:c.id,name:c.name,tag:'Channel',detail:c.preview||c.title,at:c.at}))];
+  const visible=rows.filter(r=>(filter==='All'||filter===(r.kind==='agent'?'Agents':'Channels'))&&
+    [r.name,r.tag,r.detail].join(' ').toLowerCase().includes(query.toLowerCase()));
+  const step=channel?.step??0;
+  const advance=()=>review({kind:'advance',channel:selected.id,step:step+1});
+  const nextLabel=step===0?'Review handoff to reviewer':'Review return to lead';
+  const latest=selected?.tasks?.at(-1);
+  return <main className={'ow-shell'+(collapsed?' ow-collapse':'')} data-pane={pane} aria-label="OpenBot office team">
+    <nav className="ow-rail" aria-label="Server"><span title={workspace} className="ow-server">{initials(workspace)}</span>
+      <button aria-label="Show workspace" title="Workspace" onClick={()=>{setCollapsed(false);setPane('workspace')}}>☷</button>
+      <button className="ow-account" title="Account" aria-label="Account" onClick={()=>setDialog('account')}>{initials(workspace)}</button></nav>
+    <aside className="ow-side"><header><strong>{workspace}</strong><button title="Collapse sidebar" aria-label="Collapse sidebar" onClick={()=>setCollapsed(true)}>◧</button></header>
+      <div className="ow-tools"><label><span aria-hidden="true">⌕</span><input aria-label="Search chats" placeholder="Search" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+        <button className="ow-add" title="New" aria-label="New" onClick={()=>setDialog('new')}>＋</button></div>
+      <div className="ow-tabs">{['All','Agents','Channels'].map(f=><button key={f} aria-pressed={filter===f} onClick={()=>setFilter(f)}>{f}</button>)}</div>
+      <nav className="ow-list" aria-label="Chats">{visible.map(r=><button key={r.id} title={[r.name,r.tag,r.at?stamp(r.at):null].filter(Boolean).join(' · ')} aria-current={selected?.id===r.id?'page':undefined} disabled={busy} onClick={()=>act(()=>open(r.kind,r.id))}>
+        {r.kind==='agent'?<Face name={r.name}/>:<span className="ow-hash">#</span>}<span className="ow-row"><span><b>{r.name}</b><small>{r.tag}</small></span><em>{r.detail}</em></span><time>{date(r.at)}</time></button>)}
+        {!visible.length&&<p>{query?'No matching chats':'No chats yet'}</p>}</nav></aside>
+    <section className="ow-chat"><header>{collapsed&&<button aria-label="Expand sidebar" onClick={()=>setCollapsed(false)}>◧</button>}
+      <h1>{name}</h1><span>·</span><span>{agent?.role||selected?.title||workspace}</span>
+      <small>Nemotron 3.5 Lightning</small>{agent&&<button aria-label="Edit profile" title="Edit profile" onClick={showProfile}>⚙</button>}</header>
+      <div className="ow-body"><div className="ow-scroll" ref={timeline}>
+      {!!selected?.messages?.length&&<time className="ow-date">{stamp(selected.messages[0].at)}</time>}
+      {selected?.messages?.map(m=><article className={m.own?'ow-msg ow-own':'ow-msg'} key={m.id}>
+        {!m.own&&<div className="ow-author"><Face name={m.author}/><strong>{m.author}</strong></div>}<p>{m.text}</p></article>)}
+      {!selected?.messages?.length&&<div className="ow-empty"><h2>{selected?'No messages yet':'Choose a chat'}</h2>
+        <button onClick={newProfile}>New agent</button></div>}</div>
+      {error&&!dialog&&<p role="alert" className="ow-error">{error}</p>}
+      <footer>{selected?.tasks?.length>0&&<details className="ow-tasks"><summary>Tasks <span>{selected.tasks.filter(t=>t.state==='completed').length}/{selected.tasks.length}</span></summary>
+        {selected.tasks.map(t=><div key={t.id}>{profile(t.agent)?.name||'Agent'}<span>{t.state}</span></div>)}</details>}
+        <div className="ow-compose"><button aria-label="New assignment" title="New assignment" onClick={assignment}>＋</button>
+          <button className="ow-prompt" disabled={busy||(channel&&step<2&&latest?.state!=='completed')} onClick={channel&&step<2?advance:assignment}>{channel&&step<2?nextLabel:'Start office assignment'}</button>
+          {selected&&<button title="Refresh status" aria-label="Refresh status" onClick={()=>act(async()=>{await list();await open(selected.kind,selected.id)})}>↻</button>}</div></footer></div></section>
+    <nav className="ow-mobile" aria-label="Mobile navigation">{['chat','workspace'].map(p=><button key={p} aria-pressed={pane===p} onClick={()=>setPane(p)}>{p==='chat'?'◯  Chat':'▦  Workspace'}</button>)}</nav>
+    {dialog&&<Modal title={({new:'New',account:'Account',profile:edit?'Edit agent':'New agent',assignment:'Office assignment',confirm:'Review before sending'})[dialog]} close={close}>
+      {error&&<p role="alert" className="ow-error">{error}</p>}
+      {dialog==='new'&&<div className="ow-actions"><button onClick={newProfile}>New agent</button><button onClick={assignment}>New assignment</button></div>}
+      {dialog==='account'&&<><p>Workspace · {workspace}</p><button onClick={logout}>Sign out</button></>}
+      {dialog==='profile'&&<form onSubmit={e=>{e.preventDefault();review({kind:edit?'edit':'create',agent:edit,...form})}}>
+        {['name','role','instructions'].map(k=><label key={k}>{k}{k==='instructions'?<textarea required maxLength={600} value={form[k]} onChange={e=>setForm({...form,[k]:e.target.value})}/>:<input required maxLength={k==='name'?48:64} value={form[k]} onChange={e=>setForm({...form,[k]:e.target.value})}/>}</label>)}
+        <button className="ow-primary" disabled={busy}>Review profile</button></form>}
+      {dialog==='assignment'&&<><p>Draft, review and finalize an agenda for restocking 12 notebooks.</p>
+        {[['Lead',lead,setLead],['Reviewer',reviewer,setReviewer]].map(([l,v,change])=><label key={l}>{l}<select aria-label={l} value={v} onChange={e=>change(e.target.value)}><option value="">Choose agent</option>{items.profiles.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>)}
+        <button className="ow-primary" disabled={busy||!lead||!reviewer||lead===reviewer} onClick={()=>review({kind:'start',lead,reviewer})}>Review assignment</button></>}
+      {dialog==='confirm'&&preview&&<><dl>{Object.entries(preview.body).filter(([k])=>['name','role','instructions','firstTask','lead','reviewer','agent','context','assignment'].includes(k)).map(([k,v])=><div key={k}><dt>{k==='firstTask'?'First task':k}</dt><dd>{profile(v)?.name||v}</dd></div>)}</dl>
+        <div className="ow-actions"><button disabled={busy} onClick={close}>Cancel</button><button className="ow-primary" disabled={busy} onClick={confirm}>Confirm and send</button></div></>}
+    </Modal>}
   </main>;
 }
