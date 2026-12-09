@@ -96,7 +96,7 @@ test('HTTPS uses host-only Secure cookies and invalid HTTP public configuration 
   } finally {process.env.AGENT_LAB_ORIGIN=origin;}
 });
 
-test('OpenBot pilot refuses creation before any model or network call',async t=>{
+test('OpenBot creation is disabled until scoped and rejects invalid sessions',async t=>{
   const {POST:create}=await import('../app/api/openbot/agents/route.js');
   const network=t.mock.method(globalThis,'fetch',()=>{throw Error('unexpected network access');});
   const path='/api/openbot/agents';
@@ -106,8 +106,40 @@ test('OpenBot pilot refuses creation before any model or network call',async t=>
   assert.equal((await post(ops,'ops','https://invalid.example')).status,403);
   for(const member of [ops,peer]){
     const result=await post(member,'ops');
-    assert.equal(result.status,409);
+    assert.equal(result.status,503);
     assert.deepEqual(Object.keys(await result.json()),['error']);
   }
   assert.equal(network.mock.callCount(),0);
+});
+
+test('OpenBot uncertain replies quarantine the confirmed operation',async t=>{
+  const {createServer}=await import('node:http');
+  const {writeFileSync}=await import('node:fs');
+  const {POST:create}=await import('../app/api/openbot/agents/route.js');
+  const post=(user,body)=>create(request('/api/openbot/agents',{method:'POST',user,body:{workspace:'ops',...body}}));
+  const socket=join(dir,'team.sock');
+  let calls=0;
+  const server=createServer((req,res)=>{calls++;res.destroy();});
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(socket,resolve));
+  t.after(()=>new Promise(r=>server.close(r)));
+  writeFileSync(join(dir,'session'),randomBytes(32).toString('hex'),{mode:0o600});
+  const config={OPENBOT_PILOT_ACCOUNT_ID:ops.id,OPENBOT_PILOT_WORKSPACE:'ops',OPENBOT_PILOT_BRIDGE:dir};
+  for(const [key,value] of Object.entries(config)){
+    const saved=process.env[key];process.env[key]=value;
+    t.after(()=>{if(saved===undefined)delete process.env[key];else process.env[key]=saved});
+  }
+  assert.equal((await post(peer,{action:'preview',name:'Synthetic test'})).status,403);
+  const preview=await (await post(ops,{action:'preview',name:'Synthetic test'})).json();
+  const confirm={...preview,action:'confirm',confirmed:true};
+  assert.equal((await post(ops,{...confirm,firstTask:'Different task'})).status,400);
+  assert.equal((await post(ops,{...confirm,name:'Different name'})).status,400);
+  assert.equal(calls,0);
+  assert.equal((await post(ops,confirm)).status,502);
+  assert.equal(calls,1);
+  assert.equal((await post(ops,confirm)).status,409);
+  assert.equal(calls,1);
+  const cancelled=await (await post(ops,{action:'preview',name:'Synthetic cancel'})).json();
+  assert.equal((await post(ops,{...cancelled,action:'cancel'})).status,200);
+  assert.equal((await post(ops,{...cancelled,action:'confirm',confirmed:true})).status,409);
+  assert.equal(calls,1);
 });

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import {OpenBotPilot} from './openbot-pilot.js';
 import { TOOLS, examples } from '../lib/ui-data.js';
 import { readEvents } from '../lib/stream.js';
 
@@ -243,6 +244,7 @@ function Portal({session,logout,logoutError,expired}) {
       </section>}
 
       {view === 'agent' && <section aria-label="รายการเครื่องมือ">
+        {process.env.NEXT_PUBLIC_OPENBOT_PILOT==="1" && <OpenBotPilot key={workspace} workspace={workspace}/>}
         <div className="panel intro"><p className="kicker">RUNNER / DETERMINISTIC</p><h2>Office Ops Mock</h2><p>Agent เลือกเครื่องมือจากข้อความในแชตด้วยกฎที่กำหนดไว้ล่วงหน้า ไม่ได้เรียกโมเดล AI จริง</p></div>
         <div className="tool-grid">{TOOLS.map((t,i) => <section className="panel tool" key={t.id}><span className="index">0{i + 1}</span><h2>{t.title}</h2><p>{t.note}</p><code>{t.id}</code></section>)}</div>
       </section>}
