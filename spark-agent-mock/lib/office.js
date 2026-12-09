@@ -35,6 +35,7 @@ async function team(dir,method,path,data){
 }
 function schema(db){
   db.exec(`CREATE TABLE IF NOT EXISTS office_intent(id TEXT PRIMARY KEY,owner TEXT,workspace TEXT,body TEXT,state TEXT,result TEXT,expires INTEGER);
+    CREATE TABLE IF NOT EXISTS office_chat_send(owner TEXT,workspace TEXT,agent TEXT,request TEXT,body TEXT,state TEXT,PRIMARY KEY(owner,workspace,request));
     CREATE TABLE IF NOT EXISTS office_turn(ticket TEXT PRIMARY KEY,prompt TEXT NOT NULL,claimed INTEGER DEFAULT 0,expires INTEGER);
     CREATE TABLE IF NOT EXISTS office_stage(channel TEXT,step INTEGER,PRIMARY KEY(channel,step));
     CREATE UNIQUE INDEX IF NOT EXISTS office_first_confirm ON office_intent(owner,workspace,body) WHERE state='sending';`);
@@ -47,7 +48,7 @@ function ticket(db,prompt){
 function safeId(value){if(typeof value!=='string'||!/^[A-Za-z0-9-]{1,100}$/.test(value))invalid('Invalid record');return value}
 async function profiles(dir){
   const rows=await team(dir,'GET','/v1/agents');
-  return rows.map(a=>({id:safeId(a.id),name:a.name,role:a.title||'',description:a.description||''}));
+  return rows.map(a=>({id:safeId(a.id),name:a.name,role:a.title||'',description:a.description||'',chatEnabled:a.provider==='acp'&&a.model==='office/nemotron-3.5-lightning'}));
 }
 const readInstructions=(dir,agentId)=>team(dir,'POST','/v1/admin/agents/instructions',{agentId});
 async function details(dir,id){
@@ -72,8 +73,33 @@ async function conversation(dir,id){
   const messages=log.messages.filter(m=>
     m.author==='user'||(['assistant','agent'].includes(m.author)&&[null,undefined,'final_answer'].includes(m.itemType))
   ).slice(-100).map(m=>({id:m.id,author:m.author==='user'?'You':profile.name,own:m.author==='user',
-    text:displayText(m.text),at:m.createdAt})).filter(m=>m.text);
-  return {profile,messages};
+    text:displayText(m.text),at:m.createdAt,status:m.status})).filter(m=>m.text);
+  const last=log.messages.at(-1);
+  const state=last?.status==='failed'||last?.itemType==='error'?'failed':log.activeTurnId||last?.author==='user'?'waiting':'idle';
+  return {profile,messages,state};
+}
+async function sendChat(db,dir,owner,workspace,input){
+  const agent=safeId(input.agent);
+  if(typeof input.request!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.request))invalid('Invalid message ID');
+  const body=typeof input.text==='string'?input.text.trim():'';
+  if(!body||body.length>2000||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(body)||/OFFICE-TURN:/i.test(body))invalid('Enter a text message of up to 2,000 characters.');
+  const chat=await conversation(dir,agent);
+  if(!chat.profile.chatEnabled)invalid('This agent does not use the office chat provider.',403);
+  const key=[owner,workspace,input.request];
+  const inserted=db.prepare("INSERT OR IGNORE INTO office_chat_send VALUES(?,?,?,?,?,'sending')").run(owner,workspace,agent,input.request,body);
+  if(!inserted.changes){
+    const prior=db.prepare('SELECT agent,body,state FROM office_chat_send WHERE owner=? AND workspace=? AND request=?').get(...key);
+    if(prior.agent!==agent||prior.body!==body)invalid('Message ID already used',409);
+    if(prior.state!=='accepted')invalid('Delivery is unconfirmed. Refresh the conversation before sending another message.',409);
+    return json({accepted:true,replay:true});
+  }
+  try{
+    const marker=ticket(db,JSON.stringify({type:'office-direct-chat',role:chat.profile.role,instructions:chat.profile.instructions,
+      history:chat.messages.filter(m=>m.status==='completed').slice(-10).map(m=>({role:m.own?'user':'assistant',content:m.text.slice(0,2000)})),message:body}));
+    await team(dir,'POST','/v1/agents/'+agent+'/messages',{text:marker+'\n'+body,attachmentDraftIds:[],replyToMessageId:null,clientMessageId:input.request});
+    db.prepare("UPDATE office_chat_send SET state='accepted' WHERE owner=? AND workspace=? AND request=?").run(...key);
+    return json({accepted:true},202);
+  }catch{invalid('Delivery is unconfirmed. Refresh the conversation to check its history.',502)}
 }
 async function channel(dir,id){
   const p=await team(dir,'POST','/v1/channels/read',{channelId:safeId(id)});
@@ -147,6 +173,7 @@ export async function office(request){
         preview:displayText(c.lastMessage?.text).slice(0,160),at:c.lastMessage?.at||c.createdAt}));
       return json({profiles:await profiles(dir),channels});
     }
+    if(input.action==='sendChat')return await sendChat(db,dir,account,workspace,input);
     if(input.action==='conversation')return json(await conversation(dir,safeId(input.agent)));
     if(input.action==='profile')return json(await details(dir,safeId(input.agent)));
     if(input.action==='channel'||input.action==='preview'&&input.kind==='advance'){
