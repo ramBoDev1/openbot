@@ -28,3 +28,27 @@ Select an office agent, type a message and press the send arrow. The agent conve
 A message can contain up to 2,000 characters. The client polls native conversation state while waiting for a reply. A failed send leaves the draft editable. Retrying the same text after a lost acknowledgement reuses its request ID, including after reloading the same browser tab. If native delivery is uncertain the server blocks resubmission under that ID; refresh history before proceeding. The tab stores only a digest and pending request ID.
 
 With two disposable teams and the same environment settings as the office integration test, run `node test/pilot/direct-chat-live.mjs` after `node test/pilot/office-live.mjs`. The tests send synthetic text and verify native replies, recall after reload, replay, account isolation and acknowledgement loss.
+
+### Agent skills, memory and teammates
+
+Select an agent, open **Skills & memory**, and save its office settings. Skills
+are curated text guidance. Private notes are entered and removed by the user.
+Both guide direct replies. Channel tasks receive the assigned agent's skills
+and the explicitly previewed draft, without its private notes. A reply may
+quote reference material, so review the actual draft before confirming a handoff.
+Removing a note affects future context; existing chat messages retain their history.
+
+Teammate approval is directional. Enable the reviewer on the lead for a
+handoff, and enable the lead on the reviewer for a return. Existing agents
+start with an empty allowlist. Changes apply to pending confirmations too.
+
+These settings belong to the Office adapter and its account/workspace/agent
+SQLite record. OpenBot 0.87.0 documents filesystem-based provider skills and
+optional memory selection endpoints. This implementation needs neither plugin
+installation nor changes to native memory inclusion. Actual agents,
+conversations, channel tasks, and replies still use the native Team API.
+
+Run the Node tests and the Python broker tests first. On two disposable office
+teams, run `test/pilot/settings-live.mjs` with the same origin, login file
+and evidence directory variables as `test/pilot/direct-chat-live.mjs`.
+The test creates synthetic agents and a three-step channel assignment.

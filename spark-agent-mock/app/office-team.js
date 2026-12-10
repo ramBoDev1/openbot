@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import './office-workspace.css';
+import {AgentSettings} from './agent-settings.js';
 import {DirectComposer} from './direct-composer.js';
 
 const emptyProfile={name:'',role:'',instructions:''};
@@ -20,6 +21,7 @@ export function OfficeTeam({workspace,logout}){
   const [dialog,setDialog]=useState(''),[form,setForm]=useState(emptyProfile),[edit,setEdit]=useState('');
   const [lead,setLead]=useState(''),[reviewer,setReviewer]=useState(''),[preview,setPreview]=useState(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[collapsed,setCollapsed]=useState(false);
+  const [settings,setSettings]=useState(null);
   const timeline=useRef(null),locked=useRef(false);
   async function post(data){
     const res=await fetch('/api/office',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspace,...data})});
@@ -74,6 +76,10 @@ export function OfficeTeam({workspace,logout}){
   },[activeId,selected?.state]);
   const name=agent?.name||selected?.name||'Chats';
   const profile=id=>items.profiles.find(a=>a.id===id);
+  const showSettings=()=>act(async()=>{
+    const data=await post({action:'settings',agent:agent.id});
+    setSettings({...data,agent:agent.id});setDialog('settings');
+  });
   const showProfile=()=>{setEdit(agent.id);setForm({name:agent.name,role:agent.role,instructions:agent.instructions});setDialog('profile')};
   const newProfile=()=>{setEdit('');setForm(emptyProfile);setDialog('profile')};
   function assignment(){setLead(agent?.id||'');setReviewer('');setDialog('assignment')}
@@ -102,7 +108,7 @@ export function OfficeTeam({workspace,logout}){
         {!visible.length&&<p>{query?'No matching chats':'No chats yet'}</p>}</nav></aside>
     <section className="ow-chat"><header>{collapsed&&<button aria-label="Expand sidebar" onClick={()=>setCollapsed(false)}>◧</button>}
       <h1>{name}</h1><span>·</span><span>{agent?.role||selected?.title||workspace}</span>
-      <small>Nemotron 3.5 Lightning</small>{agent&&<button aria-label="Edit profile" title="Edit profile" onClick={showProfile}>⚙</button>}</header>
+      <small>Nemotron 3.5 Lightning</small>{agent&&<button onClick={showSettings}>Skills &amp; memory</button>}{agent&&<button aria-label="Edit profile" title="Edit profile" onClick={showProfile}>⚙</button>}</header>
       <div className="ow-body"><div className="ow-scroll" ref={timeline}>
       {!!selected?.messages?.length&&<time className="ow-date">{stamp(selected.messages[0].at)}</time>}
       {selected?.messages?.map(m=><article className={m.own?'ow-msg ow-own':'ow-msg'} key={m.id}>
@@ -122,8 +128,12 @@ export function OfficeTeam({workspace,logout}){
           <button className="ow-prompt" disabled={busy||(channel&&step<2&&latest?.state!=='completed')} onClick={channel&&step<2?advance:assignment}>{channel&&step<2?nextLabel:'Start office assignment'}</button>
           {selected&&<button title="Refresh status" aria-label="Refresh status" onClick={()=>act(async()=>{await list();await open(selected.kind,selected.id)})}>↻</button>}</div>}</footer></div></section>
     <nav className="ow-mobile" aria-label="Mobile navigation">{['chat','workspace'].map(p=><button key={p} aria-pressed={pane===p} onClick={()=>setPane(p)}>{p==='chat'?'◯  Chat':'▦  Workspace'}</button>)}</nav>
-    {dialog&&<Modal title={({new:'New',account:'Account',profile:edit?'Edit agent':'New agent',assignment:'Office assignment',confirm:'Review before sending'})[dialog]} close={close}>
+    {dialog&&<Modal title={({settings:'Agent settings',new:'New',account:'Account',profile:edit?'Edit agent':'New agent',assignment:'Office assignment',confirm:'Review before sending'})[dialog]} close={close}>
       {error&&<p role="alert" className="ow-error">{error}</p>}
+      {dialog==='settings'&&settings&&<AgentSettings initial={settings.settings} catalog={settings.catalog} busy={busy}
+        peers={items.profiles.filter(p=>p.id!==settings.agent)} save={value=>act(async()=>{
+          await post({action:'saveSettings',agent:settings.agent,settings:value});setDialog('');setSettings(null);
+        })}/>}
       {dialog==='new'&&<div className="ow-actions"><button onClick={newProfile}>New agent</button><button onClick={assignment}>New assignment</button></div>}
       {dialog==='account'&&<><p>Workspace · {workspace}</p><button onClick={logout}>Sign out</button></>}
       {dialog==='profile'&&<form onSubmit={e=>{e.preventDefault();review({kind:edit?'edit':'create',agent:edit,...form})}}>
