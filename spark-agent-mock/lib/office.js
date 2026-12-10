@@ -1,3 +1,4 @@
+import {catalog,settingsSchema,getSettings,saveSettings,contextFor,requireTeammate} from './office-settings.js';
 import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -34,6 +35,7 @@ async function team(dir,method,path,data){
   });
 }
 function schema(db){
+  settingsSchema(db);
   db.exec(`CREATE TABLE IF NOT EXISTS office_intent(id TEXT PRIMARY KEY,owner TEXT,workspace TEXT,body TEXT,state TEXT,result TEXT,expires INTEGER);
     CREATE TABLE IF NOT EXISTS office_chat_send(owner TEXT,workspace TEXT,agent TEXT,request TEXT,body TEXT,state TEXT,PRIMARY KEY(owner,workspace,request));
     CREATE TABLE IF NOT EXISTS office_turn(ticket TEXT PRIMARY KEY,prompt TEXT NOT NULL,claimed INTEGER DEFAULT 0,expires INTEGER);
@@ -94,7 +96,7 @@ async function sendChat(db,dir,owner,workspace,input){
     return json({accepted:true,replay:true});
   }
   try{
-    const marker=ticket(db,JSON.stringify({type:'office-direct-chat',role:chat.profile.role,instructions:chat.profile.instructions,
+    const marker=ticket(db,JSON.stringify({type:'office-direct-chat',officeContext:contextFor(db,[owner,workspace,agent],true),role:chat.profile.role,instructions:chat.profile.instructions,
       history:chat.messages.filter(m=>m.status==='completed').slice(-10).map(m=>({role:m.own?'user':'assistant',content:m.text.slice(0,2000)})),message:body}));
     await team(dir,'POST','/v1/agents/'+agent+'/messages',{text:marker+'\n'+body,attachmentDraftIds:[],replyToMessageId:null,clientMessageId:input.request});
     db.prepare("UPDATE office_chat_send SET state='accepted' WHERE owner=? AND workspace=? AND request=?").run(...key);
@@ -113,7 +115,7 @@ async function channel(dir,id){
       id:m.id,agent:m.author.id,text:m.message.text.slice(0,3500),task:m.taskId}))};
 }
 const command=(dir,body)=>team(dir,'POST','/v1/channels/commands',body);
-async function prepare(dir,input){
+async function prepare(dir,input,db,scope){
   if(['create','edit'].includes(input.kind)){
     const p={kind:input.kind,name:bounded(input.name,48),role:bounded(input.role,64),instructions:bounded(input.instructions,600)};
     if(input.kind==='create')return {...p,firstTask:intro};
@@ -123,6 +125,7 @@ async function prepare(dir,input){
   if(input.kind==='start'){
     const ids=(await profiles(dir)).map(a=>a.id);
     if(input.lead===input.reviewer||![input.lead,input.reviewer].every(id=>ids.includes(id)))invalid('Choose two different team agents');
+    requireTeammate(db,scope,input.lead,input.reviewer);
     return {kind:'start',lead:input.lead,reviewer:input.reviewer,assignment:stages[0]};
   }
   if(input.kind==='advance'){
@@ -133,12 +136,14 @@ async function prepare(dir,input){
     const prior=ch.replies.filter(m=>m.agent===(step===1?ch.lead:reviewer)&&ch.tasks.some(t=>t.id===m.task&&t.state==='completed')).at(-1);
     if(!prior)invalid('Previous role has not completed its assignment',409);
     const draft=ch.replies.find(m=>m.agent===ch.lead);
-    return {kind:'advance',channel:ch.id,step,agent:step===1?reviewer:ch.lead,previous:prior.id,
+    const sender=step===1?ch.lead:reviewer;
+    requireTeammate(db,scope,sender,step===1?reviewer:ch.lead);
+    return {kind:'advance',sender,channel:ch.id,step,agent:step===1?reviewer:ch.lead,previous:prior.id,
       context:step===2?[draft?.text,prior.text].filter(Boolean).join('\n'):prior.text,assignment:stages[step]};
   }
   invalid('Unknown office action');
 }
-async function perform(db,dir,id,p){
+async function perform(db,dir,id,p,scope){
   if(p.kind==='create'){
     const marker=ticket(db,JSON.stringify({assignment:intro,role:p.role,instructions:p.instructions}));
     const a=await team(dir,'POST','/v1/agents',{name:p.name,description:p.instructions,avatarHue:null,avatarSeed:'office',
@@ -147,11 +152,12 @@ async function perform(db,dir,id,p){
   }
   if(p.kind==='edit')return {profile:await saveProfile(dir,p.agent,p,p.expected)};
   const first=p.kind==='start', channelId=first?'office-'+id:p.channel,step=first?0:p.step;
+  requireTeammate(db,scope,first?p.lead:p.sender,first?p.reviewer:p.agent);
   if(!first&&!db.prepare('SELECT 1 FROM office_stage WHERE channel=? AND step=?').get(channelId,step-1))invalid('Unknown preceding assignment',409);
   if(!db.prepare('INSERT OR IGNORE INTO office_stage VALUES(?,?)').run(channelId,step).changes)invalid('Assignment already submitted',409);
   if(first)await command(dir,{type:'save',channelId,operationId:guid(),draft:{name:'Office agenda',title:'Notebook restocking',instructions:'Three manually approved office assignments.',members:[{agentId:p.lead},{agentId:p.reviewer}],leadAgentId:p.lead}});
   const agent=first?p.lead:p.agent,profile=await details(dir,agent);
-  const marker=ticket(db,JSON.stringify({assignment:p.assignment,role:profile.role,instructions:profile.instructions,exercise:stages[0],prior:p.context||''}));
+  const marker=ticket(db,JSON.stringify({assignment:p.assignment,officeContext:contextFor(db,[...scope,agent],false),role:profile.role,instructions:profile.instructions,exercise:stages[0],prior:p.context||''}));
   await command(dir,{type:'send',operationId:id,channelId,text:p.assignment+' '+marker,recipientAgentId:agent,
     replyToMessageId:null,attachmentDraftIds:[]});
   return {channel:channelId,step};
@@ -165,6 +171,13 @@ export async function office(request){
     if(account!==process.env.OPENBOT_PILOT_ACCOUNT_ID||workspace!==process.env.OPENBOT_PILOT_WORKSPACE)invalid('Office unavailable',403);
     const dir=process.env.OPENBOT_PILOT_BRIDGE;if(!dir)invalid('Office is offline',503);
     const db=database();schema(db);
+    if(input.action==='settings'||input.action==='saveSettings'){
+      const roster=(await profiles(dir)).map(p=>p.id), agent=safeId(input.agent);
+      if(!roster.includes(agent))invalid('Unknown agent',404);
+      const key=[account,workspace,agent];
+      const settings=input.action==='settings'?getSettings(db,key):saveSettings(db,key,input.settings||{},roster);
+      return json({settings,catalog});
+    }
     if(input.action==='list'){
       const rows=db.prepare("SELECT json_extract(result,'$.channel') AS id,MAX(json_extract(result,'$.step')) AS step FROM office_intent WHERE owner=? AND workspace=? AND state='done' AND json_extract(result,'$.channel') IS NOT NULL GROUP BY json_extract(result,'$.channel')").all(account,workspace);
       const allowed=new Map(rows.map(row=>[row.id,row.step]));
@@ -182,7 +195,7 @@ export async function office(request){
     }
     if(input.action==='channel')return json(await channel(dir,input.channel));
     if(input.action==='preview'){
-      const body=await prepare(dir,input),id=guid();db.prepare("INSERT INTO office_intent VALUES(?,?,?,?,'pending',NULL,unixepoch()+300)").run(id,account,workspace,JSON.stringify(body));
+      const body=await prepare(dir,input,db,[account,workspace]),id=guid();db.prepare("INSERT INTO office_intent VALUES(?,?,?,?,'pending',NULL,unixepoch()+300)").run(id,account,workspace,JSON.stringify(body));
       return json({id,body});
     }
     const row=db.prepare('SELECT * FROM office_intent WHERE owner=? AND workspace=? AND id=?').get(account,workspace,safeId(input.id));
@@ -193,8 +206,11 @@ export async function office(request){
     }
     if(input.action!=='confirm'||JSON.stringify(input.body)!==row.body)invalid('Confirm the exact preview');
     if(row.state==='done')return json(JSON.parse(row.result));
+    const pending=JSON.parse(row.body);
+    if(pending.kind==='start')requireTeammate(db,[account,workspace],pending.lead,pending.reviewer);
+    if(pending.kind==='advance')requireTeammate(db,[account,workspace],pending.sender,pending.agent);
     if(!db.prepare("UPDATE office_intent SET state='sending' WHERE id=? AND state='pending' AND expires>=unixepoch()").run(row.id).changes)invalid('Already submitted, cancelled or expired',409);
-    const result=await perform(db,dir,row.id,JSON.parse(row.body));
+    const result=await perform(db,dir,row.id,JSON.parse(row.body),[account,workspace]);
     db.prepare("UPDATE office_intent SET state='done',result=? WHERE id=?").run(JSON.stringify(result),row.id);
     return json(result,201);
   }catch(e){return failure(e)}
