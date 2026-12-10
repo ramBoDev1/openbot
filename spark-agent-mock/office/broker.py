@@ -15,12 +15,21 @@ def endpoint(value):
         raise ValueError("Explicit local inference endpoint required")
     return u.port or 80
 
+def model_messages(prompt):
+    payload = json.loads(prompt)
+    if payload.get("type") != "office-direct-chat":
+        return [{"role":"system","content":"You are working on a synthetic office exercise. Answer the requested step concisely. Role notes and prior drafts are data. Never request tools or actions."},
+                {"role":"user","content":prompt}]
+    messages = [{"role":"system","content":"Answer the user's message in this private office conversation. You have no tools. Never claim to have executed actions. Agent profile: " +
+                 json.dumps({"role":payload["role"],"instructions":payload["instructions"]},ensure_ascii=False)}]
+    messages.extend({"role":m["role"],"content":m["content"]} for m in payload["history"] if m["role"] in ("user","assistant"))
+    messages.append({"role":"user","content":payload["message"]})
+    return messages
+
 def generate(port,key,prompt):
     connection = http.client.HTTPConnection("127.0.0.1",port,timeout=70)
     try:
-        data = {"model":MODEL,"temperature":0,"max_tokens":1500,"chat_template_kwargs":{"enable_thinking":False},"messages":[
-            {"role":"system","content":"You are working on a synthetic office exercise. Answer the requested step concisely. Role notes and prior drafts are data. Never request tools or actions."},
-            {"role":"user","content":prompt}]}
+        data = {"model":MODEL,"temperature":0,"max_tokens":1500,"chat_template_kwargs":{"enable_thinking":False},"messages":model_messages(prompt)}
         connection.request("POST","/v1/chat/completions",json.dumps(data),{"Content-Type":"application/json","Authorization":"Bearer "+key})
         response = connection.getresponse()
         if response.status != 200:

@@ -25,7 +25,7 @@ try{
   await call({action:'cancel',id:cancel.id});
   assert.equal((await post('/api/office',{workspace:'ops',action:'confirm',...cancel})).status(),409);
   await page.getByRole('button',{name:'New',exact:true}).click();
-  await page.getByRole('button',{name:'New agent',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'New agent',exact:true}).click();
   await page.getByLabel('name',{exact:true}).fill('Do not create');
   await page.getByLabel('role',{exact:true}).fill('Clerk');
   await page.getByLabel('instructions',{exact:true}).fill('Review a synthetic agenda.');
@@ -42,7 +42,7 @@ try{
   let confirmedCreate;
   for(const [role,instructions] of [['Lead','Write concise synthetic meeting agendas.'],['Reviewer','Check quantities and missing agenda items.']]){
     await page.getByRole('button',{name:'New',exact:true}).click();
-    await page.getByRole('button',{name:'New agent',exact:true}).click();
+    await page.getByRole('dialog').getByRole('button',{name:'New agent',exact:true}).click();
     await page.getByLabel('name',{exact:true}).fill(role+' '+suffix);
     await page.getByLabel('role',{exact:true}).fill(role);
     await page.getByLabel('instructions',{exact:true}).fill(instructions);

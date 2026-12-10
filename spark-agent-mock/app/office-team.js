@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import './office-workspace.css';
+import {DirectComposer} from './direct-composer.js';
 
 const emptyProfile={name:'',role:'',instructions:''};
 const initials=name=>(name||'?').split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
@@ -40,8 +41,8 @@ export function OfficeTeam({workspace,logout}){
       const data=await list(),[kind,id]=location.hash.slice(1).split('/');
       if(kind==='agent'&&data.profiles.some(p=>p.id===id))await open(kind,id,false);
       else if(kind==='channel'&&data.channels.some(c=>c.id===id))await open(kind,id,false);
+      else if(data.profiles.some(p=>p.chatEnabled))await open('agent',data.profiles.find(p=>p.chatEnabled).id,false);
       else if(data.channels[0])await open('channel',data.channels[0].id,false);
-      else if(data.profiles[0])await open('agent',data.profiles[0].id,false);
       else setPane('workspace');
     }
     const navigate=()=>act(restore);
@@ -50,6 +51,27 @@ export function OfficeTeam({workspace,logout}){
   },[workspace]);
   useEffect(()=>{if(timeline.current)timeline.current.scrollTop=timeline.current.scrollHeight},[selected]);
   const agent=selected?.profile,channel=items.channels.find(c=>c.id===selected?.id);
+  const activeId=selected?.id;
+  async function refreshChat(id){
+    const data=await post({action:'conversation',agent:id});
+    setSelected(current=>current?.id===id?{...current,...data}:current);
+  }
+  useEffect(()=>{
+    if(!agent||selected.state!=='waiting')return;
+    let stopped=false,timer;
+    const deadline=Date.now()+100000;
+    async function update(){
+      try{
+        const data=await post({action:'conversation',agent:activeId});
+        if(stopped)return;
+        setSelected(current=>current?.id===activeId?{...current,...data}:current);
+        if(data.state!=='waiting')return;
+        if(Date.now()>deadline){setError('Still waiting. Refresh status to check again.');return}
+        timer=setTimeout(update,1200);
+      }catch{if(!stopped)setError('Could not refresh the conversation. Use Refresh status to retry.')}
+    }
+    timer=setTimeout(update,700);return()=>{stopped=true;clearTimeout(timer)};
+  },[activeId,selected?.state]);
   const name=agent?.name||selected?.name||'Chats';
   const profile=id=>items.profiles.find(a=>a.id===id);
   const showProfile=()=>{setEdit(agent.id);setForm({name:agent.name,role:agent.role,instructions:agent.instructions});setDialog('profile')};
@@ -86,13 +108,19 @@ export function OfficeTeam({workspace,logout}){
       {selected?.messages?.map(m=><article className={m.own?'ow-msg ow-own':'ow-msg'} key={m.id}>
         {!m.own&&<div className="ow-author"><Face name={m.author}/><strong>{m.author}</strong></div>}<p>{m.text}</p></article>)}
       {!selected?.messages?.length&&<div className="ow-empty"><h2>{selected?'No messages yet':'Choose a chat'}</h2>
-        <button onClick={newProfile}>New agent</button></div>}</div>
+        {agent?<p>Send a message to {agent.name}.</p>:<button onClick={newProfile}>New agent</button>}</div>}</div>
       {error&&!dialog&&<p role="alert" className="ow-error">{error}</p>}
       <footer>{selected?.tasks?.length>0&&<details className="ow-tasks"><summary>Tasks <span>{selected.tasks.filter(t=>t.state==='completed').length}/{selected.tasks.length}</span></summary>
         {selected.tasks.map(t=><div key={t.id}>{profile(t.agent)?.name||'Agent'}<span>{t.state}</span></div>)}</details>}
+        {agent?.chatEnabled?<><DirectComposer key={agent.id} agent={agent} busy={busy} state={selected.state} onSend={async attempt=>{
+          await post({action:'sendChat',agent:agent.id,...attempt});
+          setSelected(current=>current?.id===agent.id?{...current,state:'waiting'}:current);
+          await refreshChat(agent.id);
+        }}/><div className="ow-chat-tools"><button aria-label="New assignment" onClick={assignment}>New assignment</button>
+          <button aria-label="Refresh status" onClick={()=>act(()=>refreshChat(agent.id))}>Refresh status</button></div></>:
         <div className="ow-compose"><button aria-label="New assignment" title="New assignment" onClick={assignment}>＋</button>
           <button className="ow-prompt" disabled={busy||(channel&&step<2&&latest?.state!=='completed')} onClick={channel&&step<2?advance:assignment}>{channel&&step<2?nextLabel:'Start office assignment'}</button>
-          {selected&&<button title="Refresh status" aria-label="Refresh status" onClick={()=>act(async()=>{await list();await open(selected.kind,selected.id)})}>↻</button>}</div></footer></div></section>
+          {selected&&<button title="Refresh status" aria-label="Refresh status" onClick={()=>act(async()=>{await list();await open(selected.kind,selected.id)})}>↻</button>}</div>}</footer></div></section>
     <nav className="ow-mobile" aria-label="Mobile navigation">{['chat','workspace'].map(p=><button key={p} aria-pressed={pane===p} onClick={()=>setPane(p)}>{p==='chat'?'◯  Chat':'▦  Workspace'}</button>)}</nav>
     {dialog&&<Modal title={({new:'New',account:'Account',profile:edit?'Edit agent':'New agent',assignment:'Office assignment',confirm:'Review before sending'})[dialog]} close={close}>
       {error&&<p role="alert" className="ow-error">{error}</p>}
