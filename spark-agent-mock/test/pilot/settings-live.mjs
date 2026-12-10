@@ -56,7 +56,7 @@ try {
   const code='F-'+randomUUID().slice(0,8);
   await page.goto(process.env.OFFICE_TEST_ORIGIN+'/#agent/'+reviewer);
   await page.reload();await page.getByRole('button',{name:'Skills & memory'}).click();
-  await page.getByRole('checkbox',{name:/Check quantities/}).check();
+
   await page.getByRole('button',{name:'Add note'}).click();
   await page.getByLabel('Note 1',{exact:true}).fill('Temporary office note');
   await page.getByRole('button',{name:'Save agent settings'}).click();

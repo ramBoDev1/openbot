@@ -31,8 +31,7 @@ With two disposable teams and the same environment settings as the office integr
 
 ### Agent skills, memory and teammates
 
-Select an agent, open **Skills & memory**, and save its office settings. Skills
-are curated text guidance. Private notes are entered and removed by the user.
+Select an agent, open **Skills & memory**, and save its office settings. Use **Find skills** to search the bundled catalog and preview the source and instructions. Install an editable workspace copy, or use **Installed → Create skill** to write your own. Under **Agent**, select the skills and save. Editing a catalog copy affects enabled agents in this workspace. Catalog updates do not overwrite it. Removing a skill disables it for every agent; reinstalling starts disabled. Skills provide text guidance. Private notes are entered and removed by the user.
 Both guide direct replies. Channel tasks receive the assigned agent's skills
 and the explicitly previewed draft, without its private notes. A reply may
 quote reference material, so review the actual draft before confirming a handoff.
@@ -49,6 +48,6 @@ installation nor changes to native memory inclusion. Actual agents,
 conversations, channel tasks, and replies still use the native Team API.
 
 Run the Node tests and the Python broker tests first. On two disposable office
-teams, run `test/pilot/settings-live.mjs` with the same origin, login file
+teams, run `test/pilot/custom-skills-live.mjs` with the same origin, login file
 and evidence directory variables as `test/pilot/direct-chat-live.mjs`.
 The test creates synthetic agents and a three-step channel assignment.

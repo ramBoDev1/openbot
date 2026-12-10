@@ -13,3 +13,16 @@
 
 .ow-row small{flex:0 1 auto;max-width:72px}.ow-row b{min-width:0}.ow-login{background:#151515;color:#efefef}.ow-login .login-card{background:#212121;border:1px solid #353535;border-radius:16px}.ow-login :is(.kicker,.login-card p){color:#b8b8b8}.ow-login .primary{background:#eee;color:#151515}.ow-login input{background:#171717;border-color:#454545}
 .ow-direct textarea{flex:1;resize:vertical;min-width:0;min-height:44px;max-height:24dvh;background:transparent;border:0;color:inherit;font:inherit;padding:8px 12px}.ow-direct .ow-compose{align-items:flex-end}.ow-direct .ow-compose button[type=submit]{background:#eee;color:#171717;border-radius:50%;width:36px;height:36px;font-size:20px}.ow-direct [aria-live]:not(:empty){padding:3px 12px;color:#bbb}.ow-chat-tools{display:flex;justify-content:space-between;font-size:12px;color:#aaa}.ow-direct{margin:0}@media(max-width:720px){.ow-direct textarea{font-size:16px}.ow-direct .ow-compose button[type=submit]{width:44px;height:44px}}
+
+.skill-library {margin-bottom:1.25rem}
+.skill-library h3 {font-size:1.25rem;margin:.35rem 0 .75rem}
+.skill-library nav {display:flex;gap:.25rem;border-bottom:1px solid #515151}
+.skill-library nav button {padding:.65rem .7rem;border-radius:0;color:#c8c8c8}
+.skill-library nav button[aria-pressed=true] {color:white;box-shadow:inset 0 -2px #a5bdf6}
+.skill-library p {margin:.45rem 0 .8rem;color:#d2d2d2;line-height:1.45}
+.skill-row {padding:.65rem 0;border-top:1px solid #454545}
+.skill-row>button {font-weight:650;text-align:left;padding-left:0}
+.skill-detail {padding:.7rem;background:#303030;border-radius:.6rem;overflow-wrap:anywhere}
+.skill-library :focus-visible {outline:2px solid #b4ceff;outline-offset:2px}
+.skill-library input[type=checkbox] {width:auto}
+@media(max-width:720px){.skill-library button{min-height:44px}.skill-library nav{flex-wrap:wrap}}

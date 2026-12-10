@@ -1,4 +1,5 @@
-import {catalog,settingsSchema,getSettings,saveSettings,contextFor,requireTeammate} from './office-settings.js';
+import {discovery,library,changeSkill} from "./skill-library.js";
+import {settingsSchema,getSettings,saveSettings,contextFor,requireTeammate} from './office-settings.js';
 import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -171,12 +172,13 @@ export async function office(request){
     if(account!==process.env.OPENBOT_PILOT_ACCOUNT_ID||workspace!==process.env.OPENBOT_PILOT_WORKSPACE)invalid('Office unavailable',403);
     const dir=process.env.OPENBOT_PILOT_BRIDGE;if(!dir)invalid('Office is offline',503);
     const db=database();schema(db);
+    if(['createSkill','editSkill','deleteSkill','installSkill'].includes(input.action))return json({library:changeSkill(db,[account,workspace],input)});
     if(input.action==='settings'||input.action==='saveSettings'){
       const roster=(await profiles(dir)).map(p=>p.id), agent=safeId(input.agent);
       if(!roster.includes(agent))invalid('Unknown agent',404);
       const key=[account,workspace,agent];
       const settings=input.action==='settings'?getSettings(db,key):saveSettings(db,key,input.settings||{},roster);
-      return json({settings,catalog});
+      return json({settings,library:library(db,[account,workspace]),discovery});
     }
     if(input.action==='list'){
       const rows=db.prepare("SELECT json_extract(result,'$.channel') AS id,MAX(json_extract(result,'$.step')) AS step FROM office_intent WHERE owner=? AND workspace=? AND state='done' AND json_extract(result,'$.channel') IS NOT NULL GROUP BY json_extract(result,'$.channel')").all(account,workspace);
