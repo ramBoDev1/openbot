@@ -1,21 +1,21 @@
 import {HttpError} from './http.js';
 
-export const catalog = {
-  inventory: 'Check quantities against supplied records and flag discrepancies.',
-  minutes: 'Summarize the supplied meeting notes into decisions and action items.',
-  filing: 'Organize supplied documents by their stated filing codes.'
-};
+import {librarySchema,library} from './skill-library.js';
 export function settingsSchema(db) {
+  librarySchema(db);
   db.exec('CREATE TABLE IF NOT EXISTS office_settings(owner TEXT, workspace TEXT, agent TEXT, revision INTEGER, data TEXT NOT NULL, PRIMARY KEY(owner, workspace, agent))');
 }
 export function getSettings(db, key) {
   const row = db.prepare('SELECT revision,data FROM office_settings WHERE owner=? AND workspace=? AND agent=?').get(...key);
-  return row ? {...JSON.parse(row.data), revision:row.revision} : {skills:[],notes:[],teammates:[],revision:0};
+  const ids=new Set(library(db,key.slice(0,2)).map(s=>s.id));
+  const settings=row ? {...JSON.parse(row.data), revision:row.revision} : {skills:[],notes:[],teammates:[],revision:0};
+  return {...settings,skills:settings.skills.filter(id=>ids.has(id))};
 }
 export function saveSettings(db, key, input, roster) {
+  const ids=new Set(library(db,key.slice(0,2)).map(s=>s.id));
   const {skills, notes, teammates, revision} = input;
   const validList = (rows,max,accept) => Array.isArray(rows) && rows.length <= max && new Set(rows).size === rows.length && rows.every(accept);
-  if (!Number.isSafeInteger(revision) || revision<0 || !validList(skills,3,s=>typeof s==='string' && Object.hasOwn(catalog,s)) ||
+  if (!Number.isSafeInteger(revision) || revision<0 || !validList(skills,6,s=>ids.has(s)) ||
       !validList(notes,8,n=>typeof n==='string' && n===n.trim() && n.length>0 && n.length<=240 && !/[\x00-\x1f\x7f]/.test(n)) ||
       !validList(teammates,32,t=>t!==key[2] && roster.includes(t))) throw new HttpError('Invalid agent settings',400);
   const data=JSON.stringify({skills,notes,teammates});
@@ -26,7 +26,7 @@ export function saveSettings(db, key, input, roster) {
 }
 export function contextFor(db,key,privateChat) {
   const settings=getSettings(db,key);
-  return {skills:settings.skills.map(id=>catalog[id]),notes:privateChat?settings.notes:[]};
+  return {skills:library(db,key.slice(0,2)).filter(s=>settings.skills.includes(s.id)).map(({name,instructions})=>({name,instructions})),notes:privateChat?settings.notes:[]};
 }
 export function requireTeammate(db,scope,from,to) {
   if(from===to || !getSettings(db,[...scope,from]).teammates.includes(to)) throw new HttpError('This agent has not approved that teammate.',403);

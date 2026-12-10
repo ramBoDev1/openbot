@@ -130,7 +130,11 @@ export function OfficeTeam({workspace,logout}){
     <nav className="ow-mobile" aria-label="Mobile navigation">{['chat','workspace'].map(p=><button key={p} aria-pressed={pane===p} onClick={()=>setPane(p)}>{p==='chat'?'◯  Chat':'▦  Workspace'}</button>)}</nav>
     {dialog&&<Modal title={({settings:'Agent settings',new:'New',account:'Account',profile:edit?'Edit agent':'New agent',assignment:'Office assignment',confirm:'Review before sending'})[dialog]} close={close}>
       {error&&<p role="alert" className="ow-error">{error}</p>}
-      {dialog==='settings'&&settings&&<AgentSettings initial={settings.settings} catalog={settings.catalog} busy={busy}
+      {dialog==='settings'&&settings&&<AgentSettings initial={settings.settings} library={settings.library} discovery={settings.discovery} change={async data=>{
+          if(locked.current)return null;locked.current=true;setBusy(true);setError('');
+          try{const result=await post(data);setSettings(current=>({...current,library:result.library}));return result.library}
+          catch(e){setError(e.message);return null}finally{locked.current=false;setBusy(false)}
+        }} busy={busy}
         peers={items.profiles.filter(p=>p.id!==settings.agent)} save={value=>act(async()=>{
           await post({action:'saveSettings',agent:settings.agent,settings:value});setDialog('');setSettings(null);
         })}/>}
