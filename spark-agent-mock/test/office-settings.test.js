@@ -1,3 +1,4 @@
+import {changeSkill,library} from '../lib/skill-library.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -7,7 +8,8 @@ test('agent settings are isolated, versioned and directional',()=>{
   settingsSchema(db);
   const blank=getSettings(db,key);
   assert.throws(()=>requireTeammate(db,scope,'lead','reviewer'));
-  const saved=saveSettings(db,key,{...blank,skills:['filing'],notes:['Use the blue folder.'],teammates:['reviewer']},['lead','reviewer']);
+  const [created]=changeSkill(db,scope,{action:'createSkill',name:'Haiku',description:'Short poetry',instructions:'Use three lines.'});
+  const saved=saveSettings(db,key,{...blank,skills:[created.id],notes:['Use the blue folder.'],teammates:['reviewer']},['lead','reviewer']);
   requireTeammate(db,scope,'lead','reviewer');
   assert.throws(()=>requireTeammate(db,scope,'reviewer','lead'));
   assert.throws(()=>saveSettings(db,key,blank,['lead']));
@@ -19,5 +21,29 @@ test('agent settings are isolated, versioned and directional',()=>{
   const edited=saveSettings(db,key,{...saved,notes:['Use the yellow folder.']},['lead','reviewer']);
   saveSettings(db,key,{...edited,notes:[],teammates:[]},['lead','reviewer']);
   assert.deepEqual(getSettings(db,key).notes,[]);assert.throws(()=>requireTeammate(db,scope,'lead','reviewer'));
+  db.close();
+});
+test('workspace skill lifecycle, scope and independent activation',()=>{
+  const db=new DatabaseSync(':memory:'),scope=['owner','space'],other=['owner','other'],key=[...scope,'a'];
+  settingsSchema(db);
+  const install={action:'installSkill',id:'packing'};
+  const [skill]=changeSkill(db,scope,install);
+  assert.deepEqual(changeSkill(db,scope,install),[skill]);
+  assert.deepEqual(library(db,other),[]);
+  assert.deepEqual(contextFor(db,key,true).skills,[]);
+  const initial=getSettings(db,key);
+  let selected=saveSettings(db,key,{...initial,skills:[skill.id]},['a']);
+  const edit={...skill,action:'editSkill',instructions:'Use two headings.'};
+  assert.throws(()=>changeSkill(db,other,edit));
+  const [updated]=changeSkill(db,scope,edit);
+  assert.throws(()=>changeSkill(db,scope,edit));
+  assert.throws(()=>changeSkill(db,scope,{...updated,action:'editSkill',instructions:'x'.repeat(1201)}));
+  assert.equal(contextFor(db,key,true).skills[0].instructions,edit.instructions);
+  selected=saveSettings(db,key,{...selected,skills:[]},['a']);
+  assert.deepEqual(contextFor(db,key,true).skills,[]);
+  saveSettings(db,key,{...selected,skills:[skill.id]},['a']);
+  changeSkill(db,scope,{...updated,action:'deleteSkill'});
+  changeSkill(db,scope,install);
+  assert.deepEqual(getSettings(db,key).skills,[]);
   db.close();
 });
